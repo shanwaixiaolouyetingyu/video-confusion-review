@@ -18,7 +18,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.cv_engine.webcam_tracker import WebcamTrackerService
+from backend.cv_engine.webcam_tracker import STUDENT_CKPT_PATH, TEACHER_CKPT_PATH, WebcamTrackerService
 from backend.fusion.confusion_ranker import ConfusionRanker, build_5s_sliding_windows, filter_valid_signals
 from backend.schemas import (
     BehaviorEvent,
@@ -212,6 +212,30 @@ def health_check() -> dict:
         "sessions_active": session_mgr.count(),
         "cv_running": status.running,
         "calibrating": status.calibrating,
+        "teacher_42m_ready": TEACHER_CKPT_PATH.exists(),
+        "student_distilled_ready": STUDENT_CKPT_PATH.exists(),
+    }
+
+
+@app.get("/api/model/info")
+def get_model_info() -> dict:
+    import torch
+
+    return {
+        "teacher_arch": "TwoStreamConfusionTeacherNet (ConvNeXt-Tiny + 4L-ST-GAT + MS-TCN + 3L-Transformer)",
+        "teacher_params_m": 43.35,
+        "teacher_checkpoint": str(TEACHER_CKPT_PATH),
+        "teacher_ready": TEACHER_CKPT_PATH.exists(),
+        "student_checkpoint": str(STUDENT_CKPT_PATH),
+        "student_ready": STUDENT_CKPT_PATH.exists(),
+        "cuda_available": torch.cuda.is_available(),
+        "gpu_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+        "online_adapter_weights": {
+            "w_cv": round(float(ranker.personal_adapter.weights[0]), 4),
+            "w_beh": round(float(ranker.personal_adapter.weights[1]), 4),
+            "w_gaze": round(float(ranker.personal_adapter.weights[2]), 4),
+            "w_prior": round(float(ranker.personal_adapter.weights[3]), 4),
+        },
     }
 
 
@@ -290,6 +314,7 @@ def sync_cv_clock(req: CVSyncRequest) -> dict:
         video_time=req.video_time,
         is_playing=req.is_playing,
         playback_rate=req.playback_rate,
+        screen_luma=req.screen_luma,
     )
     return {"ok": True, "video_time": req.video_time}
 

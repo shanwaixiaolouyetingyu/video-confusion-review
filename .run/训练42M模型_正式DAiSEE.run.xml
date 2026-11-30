@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="6. 训练42M模型-正式DAiSEE数据集" type="PythonConfigurationType" factoryName="Python">
+    <module name="video-confusion-review" />
+    <option name="SDK_HOME" value="$PROJECT_DIR$/.venv/Scripts/python.exe" />
+    <option name="IS_MODULE_SDK" value="false" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+    <option name="SCRIPT_NAME" value="$PROJECT_DIR$/backend/training/train_confusion.py" />
+    <option name="PARAMETERS" value="--daisee-root data/DAiSEE --cache-dir data/daisee_cache --epochs 30 --patience 6 --batch-size 16 --pretrained" />
+    <method v="2" />
+  </configuration>
+</component>

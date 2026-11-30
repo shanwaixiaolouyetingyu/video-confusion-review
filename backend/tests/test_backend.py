@@ -352,3 +352,58 @@ def test_ablation_eval_multimodal_outperforms_single_modality():
     assert mm["mae_sec"] <= beh["mae_sec"]
     assert mm["mae_sec"] <= cv_only["mae_sec"]
 
+
+def test_v2_antiglare_gaze_and_42m_deep_model_forward():
+    """验证 V2 镜片去反光、3D 视线标定、7 分区节点特征以及 ~42M 双流四态对比解耦网络前向/反向传播。"""
+    import cv2
+    import torch
+    from backend.cv_engine.gaze_and_screen import GazeScreenMapper, PupilLuminanceDeconfounder, SlideLayoutDetector
+    from backend.cv_engine.signal_enhancer import compute_optical_strain_rgb, remove_specular_glare_and_clahe
+    from backend.dl_models.confusion_net import (
+        LightweightConfusionStudentNet,
+        TwoStreamConfusionTeacherNet,
+        count_parameters,
+    )
+    from backend.dl_models.losses import OrdinalFocalLoss, SupervisedContrastiveLoss
+
+    # 1. 验证镜片白光反光掩码修复
+    synth_eye = np.full((64, 128, 3), 120, dtype=np.uint8)
+    synth_eye[18:36, 40:72] = 250  # 模拟屏幕刺眼白光反射斑
+    clean = remove_specular_glare_and_clahe(synth_eye)
+    assert clean.glare_ratio > 0.05
+    strain_rgb, _ = compute_optical_strain_rgb(clean.cleaned_gray, clean.cleaned_gray, out_size=(224, 224))
+    assert strain_rgb.shape == (224, 224, 3)
+
+    # 2. 验证 5 点屏幕视线单应标定与课件公式框检测
+    mapper = GazeScreenMapper()
+    targets = [(0.1, 0.1), (0.9, 0.1), (0.5, 0.5), (0.1, 0.9), (0.9, 0.9)]
+    vecs = [np.array([(tx - 0.5) * -0.4, (ty - 0.5) * 0.4, 0.0, 0.0, 1.0]) for tx, ty in targets]
+    assert mapper.calibrate_5_points(vecs, targets)
+
+    slide = np.full((360, 640, 3), 245, dtype=np.uint8)
+    cv2.putText(slide, "H_out = floor((H + 2P - K)/S) + 1", (80, 180), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (20, 20, 20), 2)
+    boxes, density = SlideLayoutDetector().detect_layout(slide)
+    assert len(boxes) >= 1 and density > 0.1
+
+    # 3. 验证 ~42M Teacher 网络参数规模与 Grad-CAM / 损失计算
+    teacher = TwoStreamConfusionTeacherNet(pretrained_backbone=False)
+    _, m_params = count_parameters(teacher)
+    assert 38.0 <= m_params <= 48.0, f"Expected ~42M params, got {m_params}M"
+
+    teacher.enable_gradcam_hooks()
+    x_img = torch.rand(2, 4, 3, 224, 224)
+    x_node = torch.randn(2, 4, 7, 16)
+    out = teacher(x_img, x_node)
+    loss = OrdinalFocalLoss()(out["ordinal_logits"], torch.tensor([2, 0])) + SupervisedContrastiveLoss()(
+        out["supcon_emb"], torch.tensor([0, 1])
+    )
+    loss.backward()
+    cam = teacher.compute_gradcam_heatmap()
+    assert cam is not None and cam.shape == (8, 7, 7)
+    assert out["zone_importance"].shape == (2, 7)
+
+    student = LightweightConfusionStudentNet(pretrained_backbone=False)
+    _, stu_m = count_parameters(student)
+    assert stu_m < 8.0
+
+

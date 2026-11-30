@@ -6,7 +6,12 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# IDE local workspace state (keep shared .run configurations if desired)
+# Datasets & large trained PyTorch/ONNX weights
+data/
+backend/checkpoints/*.pt
+backend/checkpoints/*.onnx
+
+# IDE local workspace state
 .idea/workspace.xml
 .idea/tasks.xml
 .idea/usage.statistics.xml

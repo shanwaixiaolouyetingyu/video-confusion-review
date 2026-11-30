@@ -1,0 +1,81 @@
+{
+  "params_total_m": 43.44,
+  "best_metrics": {
+    "confusion_f1": 1.0,
+    "four_state_macro_f1": 1.0,
+    "confusion_auc": 1.0,
+    "confusion_matrix": [
+      [
+        10,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        10,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        10,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        10
+      ]
+    ],
+    "zone_weights": [
+      0.1257,
+      0.1602,
+      0.1603,
+      0.1507,
+      0.1459,
+      0.1323,
+      0.1248
+    ]
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 3.4114,
+      "val_f1": 0.375,
+      "val_auc": 0.93
+    },
+    {
+      "epoch": 2,
+      "train_loss": 1.4963,
+      "val_f1": 0.8006,
+      "val_auc": 0.8367
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.6823,
+      "val_f1": 1.0,
+      "val_auc": 1.0
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.47,
+      "val_f1": 1.0,
+      "val_auc": 1.0
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.4759,
+      "val_f1": 1.0,
+      "val_auc": 1.0
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.453,
+      "val_f1": 1.0,
+      "val_auc": 1.0
+    }
+  ]
+}

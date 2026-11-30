@@ -44,7 +44,7 @@ class BehaviorEvent(BaseModel):
 
 
 class CVMetricPoint(BaseModel):
-    """端侧 CV 时序输出契约（Spec 3.3）"""
+    """端侧 CV 时序输出契约（兼容 V1 与 V2 多线索深度学习字段）"""
 
     video_time: float = Field(..., ge=0.0)
     flow_micro_score: float = Field(..., ge=0.0, le=1.0)
@@ -54,6 +54,17 @@ class CVMetricPoint(BaseModel):
     roll: float
     is_away: bool
     s_cv_calibrated: float = Field(..., ge=0.0, le=1.0)
+    # V2 多部位与抗噪置信度扩展字段
+    mouth_press_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    cognitive_freeze_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    hand_on_face_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    regressive_saccade_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    pupil_residual_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    glare_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    vis_confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    gaze_x: float = Field(default=0.5, ge=0.0, le=1.0)
+    gaze_y: float = Field(default=0.5, ge=0.0, le=1.0)
+    focus_bbox: Optional[List[float]] = None
 
 
 class SubtitleCue(BaseModel):
@@ -99,6 +110,23 @@ class CVSyncRequest(BaseModel):
     video_time: float = Field(..., ge=0.0)
     is_playing: bool = True
     playback_rate: float = Field(default=1.0, gt=0.0)
+    screen_luma: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+
+class RecommendationItem(BaseModel):
+    segment_id: str
+    title: str
+    start_sec: float
+    end_sec: float
+    formatted_time: str
+    score: float = Field(..., ge=0.0, le=1.0)
+    s_cv: float = Field(..., ge=0.0, le=1.0)
+    s_beh: float = Field(..., ge=0.0, le=1.0)
+    prior_difficulty: float = Field(..., ge=0.0, le=1.0)
+    reason: str
+    gate_alpha: float = Field(default=0.5, ge=0.0, le=1.0)
+    focus_bbox: Optional[List[float]] = None
+    focus_category: Optional[str] = None
 
 
 class CVStatusResponse(BaseModel):
@@ -135,19 +163,6 @@ class RecommendRequest(BaseModel):
     video_url: Optional[str] = None
     current_video_time: Optional[float] = None
     ablation_mode: Literal["auto", "multimodal", "behavior_only", "cv_only"] = "auto"
-
-
-class RecommendationItem(BaseModel):
-    segment_id: str
-    title: str
-    start_sec: float
-    end_sec: float
-    formatted_time: str
-    score: float = Field(..., ge=0.0, le=1.0)
-    s_cv: float = Field(..., ge=0.0, le=1.0)
-    s_beh: float = Field(..., ge=0.0, le=1.0)
-    prior_difficulty: float = Field(..., ge=0.0, le=1.0)
-    reason: str
 
 
 class RecommendResponse(BaseModel):
