@@ -1,0 +1,177 @@
+const serviceBadge = document.getElementById("service-badge");
+const cvToggle = document.getElementById("cv-toggle");
+const calibLabel = document.getElementById("calib-label");
+const calibPct = document.getElementById("calib-pct");
+const calibBar = document.getElementById("calib-bar");
+const mScv = document.getElementById("m-scv");
+const mFlowAu = document.getElementById("m-flow-au");
+const mAway = document.getElementById("m-away");
+const mVideo = document.getElementById("m-video");
+const btnRecommend = document.getElementById("btn-recommend");
+const recContainer = document.getElementById("rec-container");
+
+let activeTabId = null;
+let currentSessionId = "sess_popup_default";
+let currentVideoTime = 0;
+
+function apiCall(method, path, body) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({ type: "API_REQUEST", method, path, body }, (resp) => {
+      if (chrome.runtime.lastError || !resp) {
+        resolve({ ok: false });
+        return;
+      }
+      resolve(resp);
+    });
+  });
+}
+
+function formatMMSS(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+async function queryActiveTabPlayer() {
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tabs || tabs.length === 0) {
+    return;
+  }
+  activeTabId = tabs[0].id;
+  try {
+    chrome.tabs.sendMessage(activeTabId, { type: "GET_PLAYER_STATE" }, (resp) => {
+      if (chrome.runtime.lastError || !resp) {
+        mVideo.textContent = "未挂载";
+        return;
+      }
+      if (resp.mounted) {
+        currentSessionId = resp.sessionId || currentSessionId;
+        currentVideoTime = resp.currentTime || 0;
+        mVideo.textContent = formatMMSS(resp.currentTime);
+      } else {
+        mVideo.textContent = "无视频";
+      }
+    });
+  } catch {
+    mVideo.textContent = "未挂载";
+  }
+}
+
+async function refreshStatus() {
+  await queryActiveTabPlayer();
+  const resp = await apiCall("GET", "/api/cv/status");
+  if (!resp.ok) {
+    serviceBadge.textContent = "后端离线";
+    serviceBadge.className = "badge offline";
+    return;
+  }
+
+  serviceBadge.textContent = "本地在线";
+  serviceBadge.className = "badge online";
+
+  const st = resp.data;
+  cvToggle.checked = Boolean(st.running);
+
+  if (st.error && !st.running) {
+    calibLabel.textContent = "摄像头状态提示";
+    calibPct.textContent = "行为降级模式";
+    calibBar.style.width = "0%";
+    mAway.textContent = "仅行为";
+    return;
+  }
+
+  if (!st.running) {
+    calibLabel.textContent = "个人中性基线校准 (15s)";
+    calibPct.textContent = "待开启";
+    calibBar.style.width = "0%";
+    mScv.textContent = "0.00";
+    mFlowAu.textContent = "0.0 / 0.0";
+    mAway.textContent = "关闭";
+    return;
+  }
+
+  const prog = Math.round((st.calibration_progress || 0) * 100);
+  calibBar.style.width = `${prog}%`;
+  if (st.calibrating) {
+    calibLabel.textContent = "正在采集 15s 中性基线...";
+    calibPct.textContent = `${prog}%`;
+  } else {
+    calibLabel.textContent = "个人中性基线已锁定";
+    calibPct.textContent = `100% (${(st.fps || 30).toFixed(0)}FPS)`;
+  }
+
+  if (st.latest_point) {
+    const pt = st.latest_point;
+    mScv.textContent = Number(pt.s_cv_calibrated || 0).toFixed(2);
+    mFlowAu.textContent = `${Number(pt.flow_micro_score || 0).toFixed(1)} / ${Number(pt.au_confusion_score || 0).toFixed(1)}`;
+    mAway.textContent = pt.is_away ? "离席过滤" : "专注在席";
+  }
+}
+
+cvToggle.addEventListener("change", async () => {
+  if (cvToggle.checked) {
+    await apiCall("POST", "/api/cv/start", {
+      session_id: currentSessionId,
+      camera_index: 0,
+      initial_video_time: currentVideoTime
+    });
+  } else {
+    await apiCall("POST", "/api/cv/stop", { session_id: currentSessionId });
+  }
+  setTimeout(refreshStatus, 250);
+});
+
+function renderPopupRecommendations(recData) {
+  recContainer.innerHTML = "";
+  const items = (recData && recData.recommendations) || [];
+  items.slice(0, 2).forEach((item) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "rec-item";
+    const pct = Math.round((item.score || 0) * 100);
+    btn.innerHTML = `
+      <div class="rec-top">
+        <span><span class="rec-time">${item.formatted_time}</span>${item.title}</span>
+        <span style="color:#fbbf24;font-size:11px;">${pct}%</span>
+      </div>
+      <div class="rec-reason">${item.reason}</div>
+    `;
+    btn.addEventListener("click", () => {
+      if (activeTabId) {
+        chrome.tabs.sendMessage(activeTabId, {
+          type: "JUMP_TO_TIME",
+          startSec: item.start_sec
+        });
+      }
+    });
+    recContainer.appendChild(btn);
+  });
+}
+
+btnRecommend.addEventListener("click", async () => {
+  btnRecommend.textContent = "正在融合计算 Top-2 片段...";
+  if (activeTabId) {
+    chrome.tabs.sendMessage(activeTabId, { type: "TRIGGER_RECOMMEND" }, async (resp) => {
+      btnRecommend.textContent = "生成本节 Top-2 复习建议";
+      if (!chrome.runtime.lastError && resp && resp.ok && resp.data) {
+        renderPopupRecommendations(resp.data);
+      } else {
+        // 若当前页未注入 content.js，直接查询当前会话作为兜底预览
+        const direct = await apiCall("POST", "/api/recommend", { session_id: currentSessionId });
+        if (direct.ok && direct.data) {
+          renderPopupRecommendations(direct.data);
+        }
+      }
+    });
+  } else {
+    const direct = await apiCall("POST", "/api/recommend", { session_id: currentSessionId });
+    btnRecommend.textContent = "生成本节 Top-2 复习建议";
+    if (direct.ok && direct.data) {
+      renderPopupRecommendations(direct.data);
+    }
+  }
+});
+
+refreshStatus();
+setInterval(refreshStatus, 750);

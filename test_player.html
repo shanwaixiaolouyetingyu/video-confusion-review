@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>计算机视觉核心算子精讲 · 本地联调测试播放器</title>
+  <link rel="stylesheet" href="extension/overlay.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0b1120;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      padding: 24px;
+    }
+    .container {
+      max-width: 1060px;
+      margin: 0 auto;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    h1 { font-size: 20px; font-weight: 700; color: #f8fafc; }
+    .status-row { display: flex; gap: 10px; align-items: center; }
+    .pill {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      background: #1e293b;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    .pill.ok {
+      background: rgba(16, 185, 129, 0.16);
+      border-color: rgba(16, 185, 129, 0.45);
+      color: #34d399;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 310px;
+      gap: 18px;
+    }
+    @media (max-width: 880px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .video-card {
+      background: #111827;
+      border-radius: 14px;
+      padding: 14px;
+      border: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    video {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #000;
+      border-radius: 10px;
+      display: block;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .btn {
+      background: #1e293b;
+      color: #f1f5f9;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .btn:hover {
+      background: #334155;
+      border-color: #38bdf8;
+    }
+    .btn.primary {
+      background: linear-gradient(135deg, #0284c7, #2563eb);
+      border-color: transparent;
+      font-weight: 600;
+    }
+    .side-card {
+      background: #111827;
+      border-radius: 14px;
+      padding: 15px;
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .side-title { font-size: 14px; font-weight: 600; color: #f8fafc; }
+    .chapter-list { display: flex; flex-direction: column; gap: 7px; }
+    .chapter-btn {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #1e293b;
+      border: 1px solid transparent;
+      color: #e2e8f0;
+      font-size: 12.5px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .chapter-btn:hover { border-color: #38bdf8; }
+    .log-box {
+      flex: 1;
+      min-height: 170px;
+      max-height: 240px;
+      overflow-y: auto;
+      background: #090d16;
+      border-radius: 8px;
+      padding: 9px;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 11.5px;
+      color: #94a3b8;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>《计算机视觉核心算子》HTML5 跨站插件联调测试台</h1>
+      <div class="status-row">
+        <span id="ext-pill" class="pill">插件状态：等待检测...</span>
+        <span id="api-pill" class="pill">本地服务：检测中...</span>
+      </div>
+    </header>
+
+    <div class="layout">
+      <div class="video-card">
+        <video id="course-video" src="test_lecture.webm" controls preload="auto"></video>
+
+        <div class="toolbar">
+          <button class="btn" id="sim-conv">1. 跳至「02:55 图像卷积」并模拟回拖 -18s</button>
+          <button class="btn" id="sim-thresh">2. 跳至「07:30 阈值分割」并模拟降速 0.75x</button>
+          <button class="btn" id="sim-end">3. 跳至片尾触发课后 Top-2 推荐浮层</button>
+          <button class="btn primary" id="sim-rec-now">立即弹出 Top-2 复习建议卡片</button>
+        </div>
+      </div>
+
+      <div class="side-card">
+        <div class="side-title">课程知识点目录（点击可直达）</div>
+        <div class="chapter-list">
+          <button class="chapter-btn" data-sec="138"><span>02:18 · 图像卷积</span><span>难度 0.82</span></button>
+          <button class="chapter-btn" data-sec="245"><span>04:05 · 边缘检测</span><span>难度 0.75</span></button>
+          <button class="chapter-btn" data-sec="402"><span>06:42 · 阈值分割</span><span>难度 0.68</span></button>
+          <button class="chapter-btn" data-sec="555"><span>09:15 · 形态学处理</span><span>难度 0.78</span></button>
+        </div>
+
+        <div class="side-title" style="margin-top:4px;">实时行为与推荐事件日志</div>
+        <div id="event-log" class="log-box">等待观看交互事件...<br/></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = "http://127.0.0.1:8765";
+    const video = document.getElementById("course-video");
+    const extPill = document.getElementById("ext-pill");
+    const apiPill = document.getElementById("api-pill");
+    const logBox = document.getElementById("event-log");
+
+    let fallbackSessionId = "sess_test_player_local";
+
+    function appendLog(msg) {
+      const now = new Date().toLocaleTimeString();
+      logBox.innerHTML = `[${now}] ${msg}<br/>` + logBox.innerHTML;
+    }
+
+    function isExtensionMounted() {
+      return document.documentElement.dataset.vcrExtensionActive === "1";
+    }
+
+    function getActiveSessionId() {
+      return document.documentElement.dataset.vcrSessionId || fallbackSessionId;
+    }
+
+    async function checkStatus() {
+      if (isExtensionMounted()) {
+        extPill.textContent = "插件状态：Chrome 扩展已挂载";
+        extPill.className = "pill ok";
+      } else {
+        extPill.textContent = "插件状态：内置联调模式 (可加载扩展)";
+      }
+
+      try {
+        const r = await fetch(`${API_BASE}/api/health`);
+        if (r.ok) {
+          apiPill.textContent = "本地服务：127.0.0.1:8765 在线";
+          apiPill.className = "pill ok";
+        }
+      } catch {
+        apiPill.textContent = "本地服务：未启动 (请先运行 main.py)";
+      }
+    }
+
+    // 若尚未在 Chrome 加载插件，提供同款回退联调以便直接打开页面也能自测闭环
+    async function ensureFallbackSession() {
+      if (isExtensionMounted()) return;
+      await fetch(`${API_BASE}/api/session/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: fallbackSessionId, video_url: location.href })
+      }).catch(() => {});
+    }
+
+    window.addEventListener("vcr:behavior-event", (e) => {
+      const d = e.detail;
+      appendLog(`插件捕获事件: ${d.event_type} @ ${d.video_time}s (Δ=${d.delta_sec}s)`);
+    });
+
+    document.querySelectorAll(".chapter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sec = Number(btn.dataset.sec);
+        video.currentTime = sec;
+        video.play().catch(() => {});
+        appendLog(`手动定位章节起点 -> ${sec}s`);
+      });
+    });
+
+    document.getElementById("sim-conv").addEventListener("click", async () => {
+      await ensureFallbackSession();
+      video.currentTime = 175;
+      await new Promise((r) => setTimeout(r, 250));
+      if (isExtensionMounted()) {
+        // 触发真实播放位置到回拖位置，让 content.js 原生捕获 seeking/seeked
+        video.dispatchEvent(new Event("timeupdate"));
+        video.currentTime = 157;
+      } else {
+        video.currentTime = 157;
+        await fetch(`${API_BASE}/api/events`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: fallbackSessionId,
+            events: [{
+              session_id: fallbackSessionId,
+              video_url: location.href,
+              event_type: "rewind",
+              video_time: 175,
+              delta_sec: -18,
+              playback_rate: 1.0,
+              duration_sec: 0,
+              timestamp: Date.now() / 1000
+            }]
+          })
+        });
+        appendLog("上报模拟回拖: 175s -> 157s (图像卷积)");
+      }
+    });
+
+    document.getElementById("sim-thresh").addEventListener("click", async () => {
+      await ensureFallbackSession();
+      video.playbackRate = 1.0;
+      video.currentTime = 450;
+      await new Promise((r) => setTimeout(r, 200));
+      video.playbackRate = 0.75;
+      if (!isExtensionMounted()) {
+        await fetch(`${API_BASE}/api/events`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: fallbackSessionId,
+            events: [{
+              session_id: fallbackSessionId,
+              video_url: location.href,
+              event_type: "speed_drop",
+              video_time: 450,
+              delta_sec: -0.25,
+              playback_rate: 0.75,
+              duration_sec: 0,
+              timestamp: Date.now() / 1000
+            }]
+          })
+        });
+        appendLog("上报模拟降速: 450s 倍速 -> 0.75x (阈值分割)");
+      }
+    });
+
+    async function showFallbackOverlay() {
+      const sid = getActiveSessionId();
+      const resp = await fetch(`${API_BASE}/api/recommend`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sid, video_url: location.href })
+      });
+      const recData = await resp.json();
+      const old = document.getElementById("vcr-recommend-overlay");
+      if (old) old.remove();
+
+      const box = document.createElement("div");
+      box.id = "vcr-recommend-overlay";
+      box.style.right = "32px";
+      box.style.bottom = "32px";
+      box.innerHTML = `
+        <div class="vcr-header">
+          <div class="vcr-title-wrap">
+            <span class="vcr-dot"></span>
+            <span class="vcr-heading">本节重点复习建议 (Top-2)</span>
+            <span class="vcr-mode-tag">${recData.mode}</span>
+          </div>
+          <button class="vcr-close-btn">×</button>
+        </div>
+        <div class="vcr-cards"></div>
+      `;
+      box.querySelector(".vcr-close-btn").onclick = () => box.remove();
+      const wrap = box.querySelector(".vcr-cards");
+      (recData.recommendations || []).forEach((item) => {
+        const card = document.createElement("button");
+        card.className = "vcr-card";
+        card.innerHTML = `
+          <div class="vcr-card-top">
+            <div class="vcr-card-main">
+              <span class="vcr-time-badge">${item.formatted_time}</span>
+              <span class="vcr-seg-title">${item.title}</span>
+            </div>
+            <span class="vcr-score-pill">困惑度 ${Math.round(item.score * 100)}%</span>
+          </div>
+          <div class="vcr-reason">${item.reason}</div>
+        `;
+        card.onclick = async () => {
+          video.currentTime = Number(item.start_sec);
+          video.play().catch(() => {});
+          appendLog(`点击推荐卡片精准跳转 -> ${item.formatted_time} ${item.title} (${item.start_sec}s)`);
+          await fetch(`${API_BASE}/api/events`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify([{
+              session_id: sid,
+              video_url: location.href,
+              event_type: "click_rec",
+              video_time: item.start_sec,
+              delta_sec: 0,
+              playback_rate: video.playbackRate,
+              duration_sec: 0,
+              timestamp: Date.now() / 1000
+            }])
+          });
+        };
+        wrap.appendChild(card);
+      });
+      document.body.appendChild(box);
+      appendLog(`已生成 Top-2 推荐: ${recData.recommendations.map(x => x.formatted_time + " " + x.title).join(" / ")}`);
+    }
+
+    document.getElementById("sim-end").addEventListener("click", () => {
+      if (Number.isFinite(video.duration) && video.duration > 5) {
+        video.currentTime = Math.max(0, video.duration - 0.8);
+        video.play().catch(() => {});
+        appendLog("快进至片尾，等待 ended 事件自动触发 Top-2 推荐...");
+      }
+    });
+
+    document.getElementById("sim-rec-now").addEventListener("click", async () => {
+      await ensureFallbackSession();
+      if (isExtensionMounted()) {
+        window.dispatchEvent(new CustomEvent("vcr:trigger-recommend"));
+        appendLog("已通知 Chrome 插件弹出 Top-2 推荐卡片");
+      } else {
+        await showFallbackOverlay();
+      }
+    });
+
+    video.addEventListener("ended", () => {
+      if (!isExtensionMounted()) {
+        showFallbackOverlay();
+      }
+    });
+
+    ensureFallbackSession();
+    checkStatus();
+    setInterval(checkStatus, 2000);
+  </script>
+</body>
+</html>

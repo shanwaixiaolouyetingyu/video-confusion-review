@@ -1,0 +1,408 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Dict, List, Literal, Sequence, Tuple
+
+import numpy as np
+
+from backend.schemas import (
+    BehaviorEvent,
+    CVMetricPoint,
+    KnowledgeSegment,
+    RecommendationItem,
+    RecommendResponse,
+    format_mmss,
+)
+
+AblationMode = Literal["auto", "multimodal", "behavior_only", "cv_only"]
+
+
+@dataclass
+class SegmentDiag:
+    segment: KnowledgeSegment
+    s_cv: float
+    s_beh: float
+    score: float
+    rewind_count: int
+    speed_drop_count: int
+    short_pause_count: int
+
+
+def extract_tab_hidden_intervals(
+    events: Sequence[BehaviorEvent],
+) -> List[Tuple[float, float]]:
+    """
+    从播放器交互流中提取切屏 (tab_hidden -> tab_visible) 时间区间（以 video_time 计）。
+    切屏期间的所有交互或视觉信号均视为离席噪声，权重置零（Spec 4.2.1）。
+    """
+    sorted_ev = sorted(events, key=lambda e: (e.timestamp, e.video_time))
+    intervals: List[Tuple[float, float]] = []
+    hidden_start_vt: float | None = None
+    hidden_start_wall: float | None = None
+
+    for ev in sorted_ev:
+        if ev.event_type == "tab_hidden":
+            if hidden_start_vt is None:
+                hidden_start_vt = ev.video_time
+                hidden_start_wall = ev.timestamp
+            # 若事件本身携带了切屏持续秒数 duration_sec > 0，可直接闭合区间
+            if ev.duration_sec > 0:
+                intervals.append((ev.video_time, ev.video_time + ev.duration_sec))
+                hidden_start_vt = None
+                hidden_start_wall = None
+        elif ev.event_type == "tab_visible":
+            if hidden_start_vt is not None:
+                end_vt = max(hidden_start_vt, ev.video_time)
+                if end_vt == hidden_start_vt and hidden_start_wall is not None:
+                    wall_span = max(0.0, ev.timestamp - hidden_start_wall)
+                    end_vt = hidden_start_vt + wall_span
+                intervals.append((hidden_start_vt, end_vt + 0.5))
+                hidden_start_vt = None
+                hidden_start_wall = None
+
+    # 若出现未闭合的 tab_hidden（例如切走后未切回），默认屏蔽后续 30s 窗口或直到末尾
+    if hidden_start_vt is not None:
+        intervals.append((hidden_start_vt, hidden_start_vt + 30.0))
+
+    return intervals
+
+
+def _in_intervals(t: float, intervals: Sequence[Tuple[float, float]]) -> bool:
+    return any(start - 0.05 <= t <= end + 0.05 for start, end in intervals)
+
+
+def filter_valid_signals(
+    events: Sequence[BehaviorEvent],
+    cv_points: Sequence[CVMetricPoint],
+) -> Tuple[List[BehaviorEvent], List[CVMetricPoint]]:
+    """
+    执行多模态噪声剔除（Spec 4.2.1）：
+      1. tab_hidden 期间的交互事件与 CV 点直接丢弃；
+      2. 单次 pause > 30s 的长暂停视为中断离开，直接丢弃；
+      3. CV 点标记为 is_away=True 的离席帧直接丢弃。
+    """
+    hidden_intervals = extract_tab_hidden_intervals(events)
+
+    valid_events: List[BehaviorEvent] = []
+    for ev in events:
+        if ev.event_type in ("tab_hidden", "tab_visible", "click_rec"):
+            continue
+        if _in_intervals(ev.video_time, hidden_intervals):
+            continue
+        if ev.event_type == "pause" and ev.duration_sec > 30.0:
+            # 单次超过 30 秒的长暂停直接置零丢弃
+            continue
+        valid_events.append(ev)
+
+    valid_cv: List[CVMetricPoint] = []
+    for pt in cv_points:
+        if pt.is_away:
+            continue
+        if _in_intervals(pt.video_time, hidden_intervals):
+            continue
+        valid_cv.append(pt)
+
+    return valid_events, valid_cv
+
+
+def build_5s_sliding_windows(
+    max_time_sec: float,
+    valid_events: Sequence[BehaviorEvent],
+    valid_cv: Sequence[CVMetricPoint],
+    window_sec: float = 5.0,
+) -> List[Dict[str, float]]:
+    """
+    按 5 秒滑窗融合 S_cv(t) 与播放器微行为（Spec 1.3 & 4.2），生成细粒度困惑时间轴。
+    """
+    horizon = max(window_sec, float(max_time_sec))
+    n_bins = max(1, int(math.ceil(horizon / window_sec)))
+    windows: List[Dict[str, float]] = []
+
+    for b in range(n_bins):
+        w_start = b * window_sec
+        w_end = w_start + window_sec
+
+        cv_vals = [
+            pt.s_cv_calibrated
+            for pt in valid_cv
+            if w_start <= pt.video_time < w_end
+        ]
+        s_cv_win = float(np.mean(cv_vals)) if cv_vals else 0.0
+
+        beh_energy = 0.0
+        for ev in valid_events:
+            if ev.event_type == "rewind" and 5.0 <= abs(ev.delta_sec) <= 45.0:
+                rw_target = max(0.0, ev.video_time - abs(ev.delta_sec))
+                if not (ev.video_time < w_start or rw_target > w_end):
+                    beh_energy += 0.55
+            elif w_start <= ev.video_time < w_end:
+                if ev.event_type == "speed_drop":
+                    beh_energy += 0.45
+                elif ev.event_type == "pause" and 3.0 <= ev.duration_sec <= 25.0:
+                    beh_energy += 0.35
+
+        s_beh_win = float(1.0 - math.exp(-beh_energy))
+        windows.append(
+            {
+                "start_sec": round(w_start, 1),
+                "end_sec": round(w_end, 1),
+                "s_cv": round(s_cv_win, 4),
+                "s_beh": round(s_beh_win, 4),
+                "s_fused": round(0.55 * s_cv_win + 0.45 * s_beh_win, 4),
+            }
+        )
+    return windows
+
+
+class ConfusionRanker:
+    """
+    5 秒滑窗多模态困惑聚合、冷启动平滑退化与 MMR 多样性 Top-2 重排器（Spec 4.2）
+    """
+
+    def __init__(self, window_sec: float = 5.0) -> None:
+        self.window_sec = window_sec
+
+    @staticmethod
+    def _score_segment_cv(
+        seg: KnowledgeSegment,
+        valid_cv: Sequence[CVMetricPoint],
+    ) -> float:
+        """计算区间内有效视觉困惑分均值与 Top-20% 峰值加权（Spec 4.2.2）。"""
+        pts = [
+            pt.s_cv_calibrated
+            for pt in valid_cv
+            if seg.start_sec <= pt.video_time <= seg.end_sec
+        ]
+        if not pts:
+            return 0.0
+        arr = np.sort(np.array(pts, dtype=np.float32))
+        mean_val = float(np.mean(arr))
+        k_top = max(1, int(math.ceil(len(arr) * 0.20)))
+        top20_val = float(np.mean(arr[-k_top:]))
+        return float(np.clip(0.45 * mean_val + 0.55 * top20_val, 0.0, 1.0))
+
+    @staticmethod
+    def _score_segment_behavior(
+        seg: KnowledgeSegment,
+        valid_events: Sequence[BehaviorEvent],
+    ) -> Tuple[float, int, int, int]:
+        """
+        对局部回拖 (5–45s)、倍速骤降、高密度短暂停 (3–25s) 加权归一化（Spec 4.2.2）。
+        返回: (s_beh, rewind_cnt, speed_drop_cnt, short_pause_cnt)
+        """
+        raw_points = 0.0
+        rewind_cnt = 0
+        speed_drop_cnt = 0
+        short_pause_cnt = 0
+
+        for ev in valid_events:
+            if ev.event_type == "rewind":
+                span = abs(ev.delta_sec)
+                if 5.0 <= span <= 45.0:
+                    target_t = max(0.0, ev.video_time - span)
+                    # 回拖区间与知识点重叠（覆盖学习者刚听完回拉重听的情形）
+                    overlap_start = max(seg.start_sec, min(target_t, ev.video_time))
+                    overlap_end = min(seg.end_sec, max(target_t, ev.video_time))
+                    in_point = seg.start_sec <= ev.video_time <= seg.end_sec or seg.start_sec <= target_t <= seg.end_sec
+                    if overlap_end > overlap_start or in_point:
+                        rewind_cnt += 1
+                        raw_points += 0.65 + 0.30 * min(1.0, span / 30.0)
+
+            elif ev.event_type == "speed_drop":
+                if seg.start_sec <= ev.video_time <= seg.end_sec:
+                    speed_drop_cnt += 1
+                    drop_mag = max(0.15, 1.0 - ev.playback_rate) if ev.playback_rate < 1.0 else max(0.15, abs(ev.delta_sec))
+                    raw_points += 0.45 + 0.45 * min(1.0, drop_mag / 0.50)
+
+            elif ev.event_type == "pause":
+                if 3.0 <= ev.duration_sec <= 25.0 and seg.start_sec <= ev.video_time <= seg.end_sec:
+                    short_pause_cnt += 1
+                    raw_points += 0.36 + 0.24 * min(1.0, ev.duration_sec / 15.0)
+
+        # 高密度短暂停额外协同增益
+        if short_pause_cnt >= 2:
+            raw_points += 0.22 * (short_pause_cnt - 1)
+
+        s_beh = float(1.0 - math.exp(-0.92 * raw_points)) if raw_points > 0 else 0.0
+        return float(np.clip(s_beh, 0.0, 1.0)), rewind_cnt, speed_drop_cnt, short_pause_cnt
+
+    @staticmethod
+    def _build_reason(
+        diag: SegmentDiag,
+        mode: str,
+        linked_with_top1: bool = False,
+    ) -> str:
+        """生成人类可读的简短中文推荐理由（Spec 4.2.3）。"""
+        parts: List[str] = []
+        if mode != "behavior_only" and diag.s_cv >= 0.42:
+            if diag.s_cv >= 0.68:
+                parts.append("眉眼皱眉与微表情脉冲密集")
+            else:
+                parts.append("检测到持续困惑微表情")
+
+        if mode != "cv_only":
+            beh_tags: List[str] = []
+            if diag.rewind_count > 0:
+                beh_tags.append(f"{diag.rewind_count}次局部回拖")
+            if diag.speed_drop_count > 0:
+                beh_tags.append("降速细看")
+            if diag.short_pause_count > 0:
+                beh_tags.append("短暂停驻思考")
+            if beh_tags:
+                parts.append("与".join(beh_tags[:2]))
+
+        if parts:
+            base = "、".join(parts) + "集中出现"
+            if linked_with_top1:
+                return f"{base}（关联前置概念）"
+            return base
+
+        if linked_with_top1:
+            return "与高困惑片段存在前置依赖关联，建议联动复习"
+
+        if mode == "cold_start_prior" or (diag.s_cv < 0.15 and diag.s_beh < 0.05):
+            return f"本节高难核心概念（先验难度 {diag.segment.prior_difficulty:.2f}）"
+
+        return "综合注意力波动较高，建议快速巩固"
+
+    def rank(
+        self,
+        session_id: str,
+        segments: Sequence[KnowledgeSegment],
+        events: Sequence[BehaviorEvent],
+        cv_points: Sequence[CVMetricPoint],
+        ablation_mode: AblationMode = "auto",
+    ) -> RecommendResponse:
+        if not segments:
+            return RecommendResponse(session_id=session_id, mode="empty", recommendations=[])
+
+        valid_events, valid_cv = filter_valid_signals(events, cv_points)
+
+        # 同时构建 5s 滑窗曲线以对齐细粒度时序分析
+        max_end = max(s.end_sec for s in segments)
+        _ = build_5s_sliding_windows(max_end, valid_events, valid_cv, window_sec=self.window_sec)
+
+        raw_diags: List[Tuple[KnowledgeSegment, float, float, int, int, int]] = []
+        for seg in segments:
+            s_cv = self._score_segment_cv(seg, valid_cv)
+            s_beh, rw_c, sd_c, sp_c = self._score_segment_behavior(seg, valid_events)
+            raw_diags.append((seg, s_cv, s_beh, rw_c, sd_c, sp_c))
+
+        max_cv = max((d[1] for d in raw_diags), default=0.0)
+        max_beh = max((d[2] for d in raw_diags), default=0.0)
+        has_cv = len(valid_cv) > 0
+
+        # 决定融合模式与权重退化策略（Spec 4.2.2）
+        if ablation_mode == "behavior_only":
+            resolved_mode = "behavior_only"
+        elif ablation_mode == "cv_only":
+            resolved_mode = "cv_only"
+        elif ablation_mode == "multimodal":
+            resolved_mode = "multimodal"
+        else:
+            if max_beh < 1e-4 and (not has_cv or max_cv < 0.12):
+                resolved_mode = "cold_start_prior"
+            elif not has_cv:
+                resolved_mode = "behavior_only"
+            else:
+                resolved_mode = "multimodal"
+
+        diags: List[SegmentDiag] = []
+        for seg, s_cv, s_beh, rw_c, sd_c, sp_c in raw_diags:
+            prior = seg.prior_difficulty
+            if resolved_mode == "cold_start_prior":
+                score = 0.88 * prior + 0.12 * s_cv
+            elif resolved_mode == "behavior_only":
+                if max_beh < 1e-4:
+                    score = prior
+                else:
+                    score = 0.80 * s_beh + 0.20 * prior
+                s_cv = 0.0 if ablation_mode == "behavior_only" else s_cv
+            elif resolved_mode == "cv_only":
+                if max_cv < 1e-4:
+                    score = prior
+                else:
+                    score = 0.82 * s_cv + 0.18 * prior
+                s_beh = 0.0
+            else:
+                # 标准多模态融合公式：Score = 0.50 * S_cv + 0.40 * S_beh + 0.10 * prior_difficulty
+                if max_cv < 1e-4 and max_beh < 1e-4:
+                    score = prior
+                else:
+                    score = 0.50 * s_cv + 0.40 * s_beh + 0.10 * prior
+
+            diags.append(
+                SegmentDiag(
+                    segment=seg,
+                    s_cv=round(float(np.clip(s_cv, 0.0, 1.0)), 4),
+                    s_beh=round(float(np.clip(s_beh, 0.0, 1.0)), 4),
+                    score=round(float(np.clip(score, 0.0, 1.0)), 4),
+                    rewind_count=rw_c,
+                    speed_drop_count=sd_c,
+                    short_pause_count=sp_c,
+                )
+            )
+
+        # MMR 多样性 Top-2 重排（Spec 4.2.3）
+        diags_sorted = sorted(diags, key=lambda d: (d.score, d.segment.prior_difficulty), reverse=True)
+        k1 = diags_sorted[0]
+
+        if len(diags_sorted) == 1:
+            selected = [(k1, False)]
+        else:
+            best_k2: SegmentDiag | None = None
+            best_mmr = -1e9
+            best_linked = False
+
+            for cand in diags_sorted[1:]:
+                if cand.segment.id == k1.segment.id:
+                    continue
+                is_prereq = (
+                    cand.segment.id in k1.segment.prereq_ids
+                    or k1.segment.id in cand.segment.prereq_ids
+                )
+                time_gap = max(
+                    0.0,
+                    cand.segment.start_sec - k1.segment.end_sec,
+                    k1.segment.start_sec - cand.segment.end_sec,
+                )
+                is_immediately_adjacent = time_gap < 10.0
+
+                # MMR 目标：兼顾高困惑得分 + 前置知识联动奖励 - 无依赖紧邻片段的冗余惩罚
+                prereq_bonus = 0.07 if is_prereq else 0.0
+                adj_penalty = 0.06 if (is_immediately_adjacent and not is_prereq) else 0.0
+                mmr_val = 0.82 * cand.score + prereq_bonus - adj_penalty
+
+                if mmr_val > best_mmr:
+                    best_mmr = mmr_val
+                    best_k2 = cand
+                    best_linked = is_prereq
+
+            selected = [(k1, False)]
+            if best_k2 is not None:
+                selected.append((best_k2, best_linked))
+
+        items: List[RecommendationItem] = []
+        for diag, linked in selected[:2]:
+            seg = diag.segment
+            items.append(
+                RecommendationItem(
+                    segment_id=seg.id,
+                    title=seg.title,
+                    start_sec=seg.start_sec,
+                    end_sec=seg.end_sec,
+                    formatted_time=format_mmss(seg.start_sec),
+                    score=diag.score,
+                    s_cv=diag.s_cv,
+                    s_beh=diag.s_beh,
+                    prior_difficulty=seg.prior_difficulty,
+                    reason=self._build_reason(diag, resolved_mode, linked_with_top1=linked),
+                )
+            )
+
+        return RecommendResponse(
+            session_id=session_id,
+            mode=resolved_mode,
+            recommendations=items,
+        )

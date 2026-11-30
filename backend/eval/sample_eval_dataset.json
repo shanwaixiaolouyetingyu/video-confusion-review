@@ -1,0 +1,117 @@
+{
+  "course_title": "计算机视觉基础测试集（含真实困惑知识点与最佳回看起点标注）",
+  "sessions": [
+    {
+      "session_id": "eval_01_silent_frowner",
+      "description": "隐性困惑学习者：在『图像卷积』高频皱眉但未手动回拖",
+      "ground_truth_ids": ["kp_01"],
+      "gt_start_sec": 162.0,
+      "subtitles": [
+        {"start_sec": 138.0, "end_sec": 161.5, "text": "首先我们引入二维离散图像滤波的基本符号。"},
+        {"start_sec": 162.0, "end_sec": 210.0, "text": "接下来重点推导卷积核翻转与边界零填充输出尺寸公式。"},
+        {"start_sec": 210.5, "end_sec": 244.5, "text": "通过步长控制下采样倍率。"}
+      ],
+      "events": [],
+      "cv_points": [
+        {"video_time": 166.0, "flow_micro_score": 0.78, "au_confusion_score": 0.84, "yaw": 2.0, "pitch": -2.0, "roll": 12.0, "is_away": false, "s_cv_calibrated": 0.82},
+        {"video_time": 172.0, "flow_micro_score": 0.81, "au_confusion_score": 0.86, "yaw": 1.5, "pitch": -3.0, "roll": 14.0, "is_away": false, "s_cv_calibrated": 0.85},
+        {"video_time": 310.0, "flow_micro_score": 0.08, "au_confusion_score": 0.10, "yaw": 0.0, "pitch": 0.0, "roll": 0.0, "is_away": false, "s_cv_calibrated": 0.08}
+      ]
+    },
+    {
+      "session_id": "eval_02_poker_face_rewinder",
+      "description": "显性操作学习者：面部表情平淡，但在『阈值分割』多次回拖并降速",
+      "ground_truth_ids": ["kp_03"],
+      "gt_start_sec": 438.0,
+      "subtitles": [
+        {"start_sec": 402.0, "end_sec": 437.5, "text": "前面介绍了全局固定阈值的局限性。"},
+        {"start_sec": 438.0, "end_sec": 510.0, "text": "下面我们推导大津法 Otsu 最大类间方差准则的目标函数。"},
+        {"start_sec": 510.5, "end_sec": 554.0, "text": "遍历灰度级即可求得最优分割阈值。"}
+      ],
+      "events": [
+        {"session_id": "eval_02_poker_face_rewinder", "video_url": "https://mooc.local/cv", "event_type": "rewind", "video_time": 462.0, "delta_sec": -22.0, "playback_rate": 1.0, "duration_sec": 0.0, "timestamp": 1010.0},
+        {"session_id": "eval_02_poker_face_rewinder", "video_url": "https://mooc.local/cv", "event_type": "speed_drop", "video_time": 445.0, "delta_sec": -0.25, "playback_rate": 0.75, "duration_sec": 0.0, "timestamp": 1020.0}
+      ],
+      "cv_points": [
+        {"video_time": 180.0, "flow_micro_score": 0.14, "au_confusion_score": 0.15, "yaw": 0.0, "pitch": 0.0, "roll": 0.0, "is_away": false, "s_cv_calibrated": 0.14},
+        {"video_time": 448.0, "flow_micro_score": 0.12, "au_confusion_score": 0.13, "yaw": 1.0, "pitch": -1.0, "roll": 2.0, "is_away": false, "s_cv_calibrated": 0.12}
+      ]
+    },
+    {
+      "session_id": "eval_03_edge_canny_confusion",
+      "description": "多模态协同场景：『边缘检测』非极大值抑制处出现微表情脉冲与短暂停",
+      "ground_truth_ids": ["kp_02"],
+      "gt_start_sec": 292.0,
+      "subtitles": [
+        {"start_sec": 245.0, "end_sec": 291.0, "text": "一阶梯度幅值往往会产生较宽的边缘带。"},
+        {"start_sec": 292.0, "end_sec": 365.0, "text": "接下来讲解 Canny 算子沿梯度方向的非极大值抑制插值判断。"},
+        {"start_sec": 366.0, "end_sec": 401.0, "text": "最后用双阈值滞后连接弱边缘。"}
+      ],
+      "events": [
+        {"session_id": "eval_03_edge_canny_confusion", "video_url": "https://mooc.local/cv", "event_type": "pause", "video_time": 304.0, "delta_sec": 0.0, "playback_rate": 1.0, "duration_sec": 9.5, "timestamp": 2010.0},
+        {"session_id": "eval_03_edge_canny_confusion", "video_url": "https://mooc.local/cv", "event_type": "rewind", "video_time": 312.0, "delta_sec": -18.0, "playback_rate": 1.0, "duration_sec": 0.0, "timestamp": 2025.0}
+      ],
+      "cv_points": [
+        {"video_time": 296.0, "flow_micro_score": 0.74, "au_confusion_score": 0.79, "yaw": 3.0, "pitch": -4.0, "roll": 11.0, "is_away": false, "s_cv_calibrated": 0.77},
+        {"video_time": 302.0, "flow_micro_score": 0.79, "au_confusion_score": 0.82, "yaw": 2.0, "pitch": -3.0, "roll": 13.0, "is_away": false, "s_cv_calibrated": 0.81}
+      ]
+    },
+    {
+      "session_id": "eval_04_morphology_silent_squint",
+      "description": "隐性眯眼歪头场景：『形态学处理』开闭运算对偶性处持续皱眉眯眼，仅一次极轻度停顿",
+      "ground_truth_ids": ["kp_04"],
+      "gt_start_sec": 598.0,
+      "subtitles": [
+        {"start_sec": 555.0, "end_sec": 597.5, "text": "腐蚀与膨胀是数学形态学最基础的两个二值变换。"},
+        {"start_sec": 598.0, "end_sec": 675.0, "text": "下面我们证明开运算与闭运算关于集合补集的对偶性质。"},
+        {"start_sec": 676.0, "end_sec": 719.0, "text": "利用开闭组合可以滤除孔洞与孤立噪点。"}
+      ],
+      "events": [],
+      "cv_points": [
+        {"video_time": 603.0, "flow_micro_score": 0.82, "au_confusion_score": 0.88, "yaw": -4.0, "pitch": -3.0, "roll": -15.0, "is_away": false, "s_cv_calibrated": 0.86},
+        {"video_time": 610.0, "flow_micro_score": 0.76, "au_confusion_score": 0.83, "yaw": -3.0, "pitch": -2.0, "roll": -14.0, "is_away": false, "s_cv_calibrated": 0.81}
+      ]
+    },
+    {
+      "session_id": "eval_05_tab_noise_and_away_filter",
+      "description": "强噪声干扰场景：『图像卷积』切屏回消息，『边缘检测』低头看手机离席，真实困惑在『阈值分割』",
+      "ground_truth_ids": ["kp_03"],
+      "gt_start_sec": 420.0,
+      "subtitles": [
+        {"start_sec": 402.0, "end_sec": 419.5, "text": "当光照不均匀时全局阈值会失效。"},
+        {"start_sec": 420.0, "end_sec": 505.0, "text": "接下来介绍局部自适应阈值分割的滑窗均值偏移法。"},
+        {"start_sec": 506.0, "end_sec": 554.0, "text": "窗口半径需大于目标字符笔画宽度。"}
+      ],
+      "events": [
+        {"session_id": "eval_05_tab_noise_and_away_filter", "video_url": "https://mooc.local/cv", "event_type": "tab_hidden", "video_time": 150.0, "delta_sec": 0.0, "playback_rate": 1.0, "duration_sec": 0.0, "timestamp": 3000.0},
+        {"session_id": "eval_05_tab_noise_and_away_filter", "video_url": "https://mooc.local/cv", "event_type": "rewind", "video_time": 170.0, "delta_sec": -20.0, "playback_rate": 1.0, "duration_sec": 0.0, "timestamp": 3015.0},
+        {"session_id": "eval_05_tab_noise_and_away_filter", "video_url": "https://mooc.local/cv", "event_type": "tab_visible", "video_time": 195.0, "delta_sec": 0.0, "playback_rate": 1.0, "duration_sec": 0.0, "timestamp": 3045.0},
+        {"session_id": "eval_05_tab_noise_and_away_filter", "video_url": "https://mooc.local/cv", "event_type": "pause", "video_time": 280.0, "delta_sec": 0.0, "playback_rate": 1.0, "duration_sec": 55.0, "timestamp": 3120.0},
+        {"session_id": "eval_05_tab_noise_and_away_filter", "video_url": "https://mooc.local/cv", "event_type": "rewind", "video_time": 438.0, "delta_sec": -16.0, "playback_rate": 1.0, "duration_sec": 0.0, "timestamp": 3300.0}
+      ],
+      "cv_points": [
+        {"video_time": 300.0, "flow_micro_score": 0.90, "au_confusion_score": 0.90, "yaw": 42.0, "pitch": -32.0, "roll": 5.0, "is_away": true, "s_cv_calibrated": 0.0},
+        {"video_time": 424.0, "flow_micro_score": 0.72, "au_confusion_score": 0.77, "yaw": 2.0, "pitch": -2.0, "roll": 10.0, "is_away": false, "s_cv_calibrated": 0.75},
+        {"video_time": 432.0, "flow_micro_score": 0.70, "au_confusion_score": 0.74, "yaw": 1.0, "pitch": -1.0, "roll": 9.0, "is_away": false, "s_cv_calibrated": 0.72}
+      ]
+    },
+    {
+      "session_id": "eval_06_behavior_only_edge",
+      "description": "遮挡弱光场景：面部光线不足导致 CV 低响应，但在『边缘检测』出现连续回拖与短暂停",
+      "ground_truth_ids": ["kp_02"],
+      "gt_start_sec": 268.0,
+      "subtitles": [
+        {"start_sec": 245.0, "end_sec": 267.5, "text": "我们先看水平与垂直差分模板。"},
+        {"start_sec": 268.0, "end_sec": 340.0, "text": "下面推导二阶拉普拉斯算子过零点检测边缘的敏感性问题。"},
+        {"start_sec": 341.0, "end_sec": 401.0, "text": "因此通常先做高斯平滑即 LoG 算子。"}
+      ],
+      "events": [
+        {"session_id": "eval_06_behavior_only_edge", "video_url": "https://mooc.local/cv", "event_type": "rewind", "video_time": 288.0, "delta_sec": -19.0, "playback_rate": 1.0, "duration_sec": 0.0, "timestamp": 4010.0},
+        {"session_id": "eval_06_behavior_only_edge", "video_url": "https://mooc.local/cv", "event_type": "pause", "video_time": 276.0, "delta_sec": 0.0, "playback_rate": 1.0, "duration_sec": 11.0, "timestamp": 4030.0}
+      ],
+      "cv_points": [
+        {"video_time": 274.0, "flow_micro_score": 0.16, "au_confusion_score": 0.18, "yaw": 0.0, "pitch": 0.0, "roll": 0.0, "is_away": false, "s_cv_calibrated": 0.17}
+      ]
+    }
+  ]
+}

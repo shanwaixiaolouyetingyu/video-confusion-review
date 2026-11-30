@@ -1,0 +1,405 @@
+from __future__ import annotations
+
+import asyncio
+import sys
+import threading
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Union
+
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+import uvicorn
+
+# 支持在 PyCharm 中直接运行 backend/main.py
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from backend.cv_engine.webcam_tracker import WebcamTrackerService
+from backend.fusion.confusion_ranker import ConfusionRanker, build_5s_sliding_windows, filter_valid_signals
+from backend.schemas import (
+    BehaviorEvent,
+    CVMetricPoint,
+    CVStartRequest,
+    CVStatusResponse,
+    CVStopRequest,
+    CVSyncRequest,
+    EventsBatchRequest,
+    KnowledgeSegment,
+    RecommendRequest,
+    RecommendResponse,
+    SegmentParseRequest,
+    SessionStartRequest,
+    SessionStartResponse,
+)
+from backend.segmenter.video_segmenter import VideoSegmenter
+
+
+@dataclass
+class WatchSession:
+    session_id: str
+    video_url: str
+    video_title: Optional[str] = None
+    segments: List[KnowledgeSegment] = field(default_factory=list)
+    events: List[BehaviorEvent] = field(default_factory=list)
+    cv_points: List[CVMetricPoint] = field(default_factory=list)
+    feedback_clicks: List[BehaviorEvent] = field(default_factory=list)
+    current_video_time: float = 0.0
+
+
+class SessionManager:
+    """线程安全的本地内存会话状态中心（严格不落盘任何原始图像数据）。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sessions: Dict[str, WatchSession] = {}
+
+    def get_or_create(
+        self,
+        session_id: Optional[str],
+        video_url: str,
+        default_segments: List[KnowledgeSegment],
+        video_title: Optional[str] = None,
+    ) -> WatchSession:
+        sid = session_id or f"sess_{uuid.uuid4().hex[:8]}"
+        with self._lock:
+            if sid not in self._sessions:
+                self._sessions[sid] = WatchSession(
+                    session_id=sid,
+                    video_url=video_url,
+                    video_title=video_title,
+                    segments=list(default_segments),
+                )
+            else:
+                sess = self._sessions[sid]
+                if video_url and sess.video_url != video_url:
+                    sess.video_url = video_url
+                    sess.segments = list(default_segments)
+                elif not sess.segments:
+                    sess.segments = list(default_segments)
+                if video_title:
+                    sess.video_title = video_title
+            return self._sessions[sid]
+
+    def add_events(
+        self,
+        events: List[BehaviorEvent],
+        fallback_session_id: Optional[str],
+        default_segments: List[KnowledgeSegment],
+        current_video_time: Optional[float] = None,
+    ) -> int:
+        accepted = 0
+        with self._lock:
+            if fallback_session_id and fallback_session_id in self._sessions and current_video_time is not None:
+                self._sessions[fallback_session_id].current_video_time = max(0.0, current_video_time)
+
+            for ev in events:
+                sid = ev.session_id or fallback_session_id or "sess_default"
+                if sid not in self._sessions:
+                    self._sessions[sid] = WatchSession(
+                        session_id=sid,
+                        video_url=ev.video_url,
+                        segments=list(default_segments),
+                    )
+                sess = self._sessions[sid]
+                sess.current_video_time = max(sess.current_video_time, ev.video_time)
+                if ev.event_type == "click_rec":
+                    sess.feedback_clicks.append(ev)
+                sess.events.append(ev)
+                accepted += 1
+        return accepted
+
+    def add_cv_point(self, session_id: str, point: CVMetricPoint, default_segments: List[KnowledgeSegment]) -> None:
+        with self._lock:
+            if session_id not in self._sessions:
+                self._sessions[session_id] = WatchSession(
+                    session_id=session_id,
+                    video_url="https://example.com/lesson1",
+                    segments=list(default_segments),
+                )
+            self._sessions[session_id].cv_points.append(point)
+            # 控制单次长课程最大时序点缓存上限（约 3 小时 5Hz = 54000 点）
+            if len(self._sessions[session_id].cv_points) > 60_000:
+                self._sessions[session_id].cv_points = self._sessions[session_id].cv_points[-60_000:]
+
+    def add_cv_points_batch(
+        self, session_id: str, points: List[CVMetricPoint], default_segments: List[KnowledgeSegment]
+    ) -> int:
+        with self._lock:
+            if session_id not in self._sessions:
+                self._sessions[session_id] = WatchSession(
+                    session_id=session_id,
+                    video_url="https://example.com/lesson1",
+                    segments=list(default_segments),
+                )
+            self._sessions[session_id].cv_points.extend(points)
+            return len(points)
+
+    def update_segments(self, session_id: str, segments: List[KnowledgeSegment]) -> None:
+        with self._lock:
+            if session_id in self._sessions:
+                self._sessions[session_id].segments = list(segments)
+
+    def snapshot(self, session_id: str, default_segments: List[KnowledgeSegment]) -> WatchSession:
+        with self._lock:
+            if session_id not in self._sessions:
+                self._sessions[session_id] = WatchSession(
+                    session_id=session_id,
+                    video_url="https://example.com/lesson1",
+                    segments=list(default_segments),
+                )
+            s = self._sessions[session_id]
+            return WatchSession(
+                session_id=s.session_id,
+                video_url=s.video_url,
+                video_title=s.video_title,
+                segments=list(s.segments),
+                events=list(s.events),
+                cv_points=list(s.cv_points),
+                feedback_clicks=list(s.feedback_clicks),
+                current_video_time=s.current_video_time,
+            )
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._sessions)
+
+
+segmenter = VideoSegmenter()
+ranker = ConfusionRanker(window_sec=5.0)
+session_mgr = SessionManager()
+cv_service = WebcamTrackerService()
+
+app = FastAPI(
+    title="Video Confusion Review Local Service",
+    description="跨站在线视频学习困惑定位与 Top-2 精准回看端侧服务（零原始人脸帧落盘）",
+    version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def add_private_network_access_headers(request: Request, call_next) -> Response:
+    """兼容 Chrome Private Network Access (HTTPS 网课站访问 127.0.0.1 本地服务)。"""
+    if request.method == "OPTIONS" and request.headers.get("access-control-request-private-network") == "true":
+        resp = Response(status_code=204)
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers["Access-Control-Allow-Methods"] = "*"
+        resp.headers["Access-Control-Allow-Headers"] = "*"
+        resp.headers["Access-Control-Allow-Private-Network"] = "true"
+        return resp
+
+    response: Response = await call_next(request)
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
+    return response
+
+
+@app.get("/api/health")
+def health_check() -> dict:
+    status = cv_service.get_status()
+    return {
+        "status": "ok",
+        "sessions_active": session_mgr.count(),
+        "cv_running": status.running,
+        "calibrating": status.calibrating,
+    }
+
+
+@app.get("/player")
+def serve_test_player() -> FileResponse:
+    return FileResponse(PROJECT_ROOT / "test_player.html", media_type="text/html")
+
+
+@app.get("/test_lecture.webm")
+def serve_test_lecture() -> FileResponse:
+    return FileResponse(PROJECT_ROOT / "test_lecture.webm", media_type="video/webm")
+
+
+@app.get("/extension/overlay.css")
+def serve_overlay_css() -> FileResponse:
+    return FileResponse(PROJECT_ROOT / "extension" / "overlay.css", media_type="text/css")
+
+
+@app.post("/api/session/start", response_model=SessionStartResponse)
+def start_session(req: SessionStartRequest) -> SessionStartResponse:
+    if req.subtitles:
+        segs = segmenter.parse(
+            subtitles=req.subtitles,
+            duration_sec=req.duration_sec,
+            video_url=req.video_url,
+        )
+    else:
+        segs = segmenter.get_or_default(req.video_url)
+
+    sess = session_mgr.get_or_create(
+        session_id=req.session_id,
+        video_url=req.video_url,
+        default_segments=segs,
+        video_title=req.video_title,
+    )
+    cv_st = cv_service.get_status()
+    return SessionStartResponse(
+        session_id=sess.session_id,
+        video_url=sess.video_url,
+        segments=sess.segments,
+        cv_running=cv_st.running,
+        calibrating=cv_st.calibrating,
+    )
+
+
+@app.post("/api/cv/start", response_model=CVStatusResponse)
+def start_cv(req: CVStartRequest) -> CVStatusResponse:
+    default_segs = segmenter.get_or_default("https://example.com/lesson1")
+    session_mgr.get_or_create(req.session_id, "https://example.com/lesson1", default_segs)
+
+    def _on_metric(sid: str, pt: CVMetricPoint) -> None:
+        session_mgr.add_cv_point(sid, pt, default_segs)
+
+    return cv_service.start(
+        session_id=req.session_id,
+        on_metric=_on_metric,
+        camera_index=req.camera_index,
+        video_path=req.video_path,
+        initial_video_time=req.initial_video_time,
+    )
+
+
+@app.post("/api/cv/stop", response_model=CVStatusResponse)
+def stop_cv(_: Optional[CVStopRequest] = None) -> CVStatusResponse:
+    return cv_service.stop()
+
+
+@app.get("/api/cv/status", response_model=CVStatusResponse)
+def get_cv_status() -> CVStatusResponse:
+    return cv_service.get_status()
+
+
+@app.post("/api/cv/sync")
+def sync_cv_clock(req: CVSyncRequest) -> dict:
+    cv_service.sync_video_clock(
+        video_time=req.video_time,
+        is_playing=req.is_playing,
+        playback_rate=req.playback_rate,
+    )
+    return {"ok": True, "video_time": req.video_time}
+
+
+@app.post("/api/cv/points")
+def upload_cv_points(session_id: str, points: List[CVMetricPoint]) -> dict:
+    """注入已计算的端侧 CV 数值点（用于离线回放与单元测试，绝不接收图像）。"""
+    default_segs = segmenter.get_or_default("https://example.com/lesson1")
+    count = session_mgr.add_cv_points_batch(session_id, points, default_segs)
+    return {"ok": True, "accepted": count}
+
+
+@app.post("/api/events")
+def report_events(payload: Union[EventsBatchRequest, List[BehaviorEvent]]) -> dict:
+    default_segs = segmenter.get_or_default("https://example.com/lesson1")
+    if isinstance(payload, list):
+        events = payload
+        fallback_sid = events[0].session_id if events else None
+        curr_vt = events[-1].video_time if events else None
+        is_playing = None
+        playback_rate = None
+    else:
+        events = payload.events
+        fallback_sid = payload.session_id or (events[0].session_id if events else None)
+        curr_vt = payload.current_video_time
+        is_playing = payload.is_playing
+        playback_rate = payload.playback_rate
+
+    if curr_vt is not None:
+        cv_service.sync_video_clock(
+            video_time=curr_vt,
+            is_playing=True if is_playing is None else is_playing,
+            playback_rate=1.0 if playback_rate is None else playback_rate,
+        )
+
+    accepted = session_mgr.add_events(
+        events=events,
+        fallback_session_id=fallback_sid,
+        default_segments=default_segs,
+        current_video_time=curr_vt,
+    )
+    return {"ok": True, "accepted": accepted}
+
+
+@app.post("/api/segments/parse", response_model=List[KnowledgeSegment])
+def parse_segments(req: SegmentParseRequest) -> List[KnowledgeSegment]:
+    segs = segmenter.parse(
+        subtitles=req.subtitles,
+        slide_changes=req.slide_changes,
+        video_path=req.video_path,
+        backtrack_sec=req.backtrack_sec,
+        duration_sec=req.duration_sec,
+        video_url=req.video_url,
+    )
+    if req.session_id:
+        session_mgr.update_segments(req.session_id, segs)
+    return segs
+
+
+@app.post("/api/recommend", response_model=RecommendResponse)
+def recommend_review_segments(req: RecommendRequest) -> RecommendResponse:
+    default_segs = segmenter.get_or_default(req.video_url or "https://example.com/lesson1")
+    snap = session_mgr.snapshot(req.session_id, default_segs)
+    return ranker.rank(
+        session_id=snap.session_id,
+        segments=snap.segments,
+        events=snap.events,
+        cv_points=snap.cv_points,
+        ablation_mode=req.ablation_mode,
+    )
+
+
+@app.get("/api/session/{session_id}/timeline")
+def get_session_timeline(session_id: str) -> dict:
+    default_segs = segmenter.get_or_default("https://example.com/lesson1")
+    snap = session_mgr.snapshot(session_id, default_segs)
+    valid_ev, valid_cv = filter_valid_signals(snap.events, snap.cv_points)
+    max_t = max((s.end_sec for s in snap.segments), default=600.0)
+    windows = build_5s_sliding_windows(max_t, valid_ev, valid_cv, window_sec=5.0)
+    return {
+        "session_id": session_id,
+        "events_total": len(snap.events),
+        "events_valid": len(valid_ev),
+        "cv_points_valid": len(valid_cv),
+        "feedback_clicks": len(snap.feedback_clicks),
+        "windows_5s": windows,
+    }
+
+
+@app.websocket("/ws/status/{session_id}")
+async def ws_realtime_status(websocket: WebSocket, session_id: str) -> None:
+    await websocket.accept()
+    default_segs = segmenter.get_or_default("https://example.com/lesson1")
+    try:
+        while True:
+            cv_st = cv_service.get_status()
+            snap = session_mgr.snapshot(session_id, default_segs)
+            await websocket.send_json(
+                {
+                    "session_id": session_id,
+                    "cv": cv_st.model_dump(),
+                    "events_count": len(snap.events),
+                    "cv_points_count": len(snap.cv_points),
+                    "feedback_clicks": len(snap.feedback_clicks),
+                }
+            )
+            await asyncio.sleep(0.5)
+    except WebSocketDisconnect:
+        return
+
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")

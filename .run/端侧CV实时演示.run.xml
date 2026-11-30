@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="2. 端侧CV实时演示 (--demo)" type="PythonConfigurationType" factoryName="Python">
+    <module name="video-confusion-review" />
+    <option name="SDK_HOME" value="$PROJECT_DIR$/.venv/Scripts/python.exe" />
+    <option name="IS_MODULE_SDK" value="false" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+    <option name="SCRIPT_NAME" value="$PROJECT_DIR$/backend/cv_engine/webcam_tracker.py" />
+    <option name="PARAMETERS" value="--demo" />
+    <method v="2" />
+  </configuration>
+</component>

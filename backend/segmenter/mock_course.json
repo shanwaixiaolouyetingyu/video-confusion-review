@@ -1,0 +1,34 @@
+[
+  {
+    "id": "kp_01",
+    "title": "图像卷积",
+    "start_sec": 138.0,
+    "end_sec": 245.0,
+    "prior_difficulty": 0.82,
+    "prereq_ids": []
+  },
+  {
+    "id": "kp_02",
+    "title": "边缘检测",
+    "start_sec": 245.0,
+    "end_sec": 402.0,
+    "prior_difficulty": 0.75,
+    "prereq_ids": ["kp_01"]
+  },
+  {
+    "id": "kp_03",
+    "title": "阈值分割",
+    "start_sec": 402.0,
+    "end_sec": 555.0,
+    "prior_difficulty": 0.68,
+    "prereq_ids": []
+  },
+  {
+    "id": "kp_04",
+    "title": "形态学处理",
+    "start_sec": 555.0,
+    "end_sec": 720.0,
+    "prior_difficulty": 0.78,
+    "prereq_ids": ["kp_03"]
+  }
+]
