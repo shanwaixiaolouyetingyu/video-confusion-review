@@ -156,11 +156,13 @@ def run_preprocess(
     img_size: int = 224,
     workers: int = 0,
     max_clips: int = 0,
+    include_test: bool = False,
 ) -> None:
-    num_workers = workers if workers > 0 else max(2, min(8, (os.cpu_count() or 4) - 2))
-    print(f"[PREPROCESS] 启用 {num_workers} 个并行工作进程提取 DAiSEE 特征 (常驻算子复用模式)")
+    num_workers = workers if workers > 0 else max(4, min(10, (os.cpu_count() or 6) - 2))
+    print(f"[PREPROCESS] 启用 {num_workers} 个并行工作进程提取 DAiSEE 特征 (常驻算子复用模式)", flush=True)
 
-    for split in ("Train", "Validation", "Test"):
+    target_splits = ("Train", "Validation", "Test") if include_test else ("Train", "Validation")
+    for split in target_splits:
         csv_file = daisee_root / "Labels" / f"{split}Labels.csv"
         video_dir = daisee_root / "DataSet" / split
         if not csv_file.exists() or not video_dir.exists():
@@ -222,10 +224,10 @@ def run_preprocess(
             for idx, fut in enumerate(as_completed(futures), 1):
                 if fut.result():
                     saved += 1
-                if idx % 100 == 0 or idx == len(tasks):
-                    print(f"[{split}] 并行进度 {idx}/{len(tasks)} | 累计成功缓存: {saved}")
+                if idx % 200 == 0 or idx == len(tasks):
+                    print(f"[{split}] 并行进度 {idx}/{len(tasks)} | 累计成功缓存: {saved}", flush=True)
 
-        print(f"[DONE] {split} 分区预处理完成，共 {saved} 条样本。")
+        print(f"[DONE] {split} 分区预处理完成，共 {saved} 条样本。", flush=True)
 
 
 def main() -> None:
@@ -235,6 +237,7 @@ def main() -> None:
     parser.add_argument("--seq-len", type=int, default=16, help="每段 10s 视频均匀采样帧数")
     parser.add_argument("--workers", type=int, default=0, help="并行 CPU 进程数（0 表示自动按核心数分配）")
     parser.add_argument("--max-clips", type=int, default=0, help="调试用：每个分区最多处理条数（0为全量）")
+    parser.add_argument("--include-test", action="store_true", help="是否同时预提取 Test 分区（训练阶段默认仅需 Train+Validation）")
     args = parser.parse_args()
 
     run_preprocess(
@@ -243,6 +246,7 @@ def main() -> None:
         seq_len=args.seq_len,
         workers=args.workers,
         max_clips=args.max_clips,
+        include_test=args.include_test,
     )
 
 
