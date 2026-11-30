@@ -179,8 +179,9 @@ def run_preprocess(
         tasks: List[Tuple[str, str, int, int, int, int]] = []
         already_done = 0
         with csv_file.open("r", encoding="utf-8-sig") as f:
-            for row in csv.DictReader(f):
-                clip_id = (row.get("ClipID") or "").strip()
+            for raw_row in csv.DictReader(f):
+                row = {k.strip(): (v or "").strip() for k, v in raw_row.items() if k}
+                clip_id = row.get("ClipID", "")
                 stem = Path(clip_id).stem
                 target_pt = split_out / f"{stem}.pt"
                 if target_pt.exists():
@@ -192,8 +193,8 @@ def run_preprocess(
                 if vp is None:
                     continue
 
-                b_v, e_v = int(row.get("Boredom", 0)), int(row.get("Engagement", 2))
-                c_v, f_v = int(row.get("Confusion", 0)), int(row.get("Frustration", 0))
+                b_v, e_v = int(row.get("Boredom") or 0), int(row.get("Engagement") or 2)
+                c_v, f_v = int(row.get("Confusion") or 0), int(row.get("Frustration") or 0)
                 tasks.append(
                     (
                         str(vp),

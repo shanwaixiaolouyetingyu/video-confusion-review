@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="8. 一键下载全量DAiSEE并全自动训练 (9068段·挂机版)" type="PythonConfigurationType" factoryName="Python">
+    <module name="video-confusion-review" />
+    <option name="SDK_HOME" value="$PROJECT_DIR$/.venv/Scripts/python.exe" />
+    <option name="IS_MODULE_SDK" value="false" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+    <option name="SCRIPT_NAME" value="$PROJECT_DIR$/backend/training/download_daisee.py" />
+    <option name="PARAMETERS" value="--mode full --auto-train --epochs 30" />
+    <method v="2" />
+  </configuration>
+</component>

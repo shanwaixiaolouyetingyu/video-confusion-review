@@ -244,12 +244,15 @@ class TwoStreamConfusionTeacherNet(nn.Module):
 
         # 时序注意力池化获得片段级判别表征
         frame_ord_logits = self.ordinal_head(seq_out)            # (B, T, 3)
-        frame_probs = torch.sigmoid(frame_ord_logits).mean(dim=-1)  # (B, T) ∈ [0,1]
+        frame_ord_probs = torch.sigmoid(frame_ord_logits)
+        frame_probs = 0.75 * frame_ord_probs[..., 0] + 0.25 * frame_ord_probs.mean(dim=-1)  # (B, T) ∈ [0,1]
 
         clip_feat = seq_out.mean(dim=1)                          # (B, 512)
         clip_ord_logits = self.ordinal_head(clip_feat)           # (B, 3)
-        clip_conf_prob = torch.sigmoid(clip_ord_logits).mean(dim=-1)  # (B,)
         four_state_logits = self.four_state_head(clip_feat)      # (B, 4)
+        ord_probs = torch.sigmoid(clip_ord_logits)
+        p_state_conf = torch.softmax(four_state_logits, dim=-1)[:, 0]
+        clip_conf_prob = 0.55 * ord_probs[:, 0] + 0.30 * p_state_conf + 0.15 * ord_probs.mean(dim=-1)
         supcon_z = F.normalize(self.supcon_proj(clip_feat), dim=-1)   # (B, 128)
         vis_quality = self.quality_head(clip_feat).squeeze(-1)   # (B,)
 
@@ -311,15 +314,19 @@ class LightweightConfusionStudentNet(nn.Module):
         seq_out = self.ms_tcn(fused)
         clip_feat = seq_out.mean(dim=1)
         ord_logits = self.ordinal_head(clip_feat)
-        frame_probs = torch.sigmoid(self.ordinal_head(seq_out)).mean(dim=-1)
+        four_logits = self.four_state_head(clip_feat)
+        f_ord_p = torch.sigmoid(self.ordinal_head(seq_out))
+        frame_probs = 0.75 * f_ord_p[..., 0] + 0.25 * f_ord_p.mean(dim=-1)
+        c_ord_p = torch.sigmoid(ord_logits)
+        c_state_p = torch.softmax(four_logits, dim=-1)[:, 0]
 
         return {
             "clip_feat": clip_feat,
             "seq_feat": seq_out,
             "ordinal_logits": ord_logits,
             "frame_conf_probs": frame_probs,
-            "confusion_prob": torch.sigmoid(ord_logits).mean(dim=-1),
-            "four_state_logits": self.four_state_head(clip_feat),
+            "confusion_prob": 0.55 * c_ord_p[:, 0] + 0.30 * c_state_p + 0.15 * c_ord_p.mean(dim=-1),
+            "four_state_logits": four_logits,
             "supcon_emb": F.normalize(self.supcon_proj(clip_feat), dim=-1),
             "vis_quality": self.quality_head(clip_feat).squeeze(-1),
             "zone_importance": zone_imp,

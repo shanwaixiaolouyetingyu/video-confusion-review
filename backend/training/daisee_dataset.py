@@ -97,15 +97,16 @@ class RawDAiSEEVideoDataset(Dataset):
         self.records: List[Tuple[Path, int, int]] = []
         with csv_path.open("r", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
-            for row in reader:
-                clip_id = (row.get("ClipID") or "").strip()
+            for raw_row in reader:
+                row = {k.strip(): (v or "").strip() for k, v in raw_row.items() if k}
+                clip_id = row.get("ClipID", "")
                 vp = video_lookup.get(clip_id) or video_lookup.get(Path(clip_id).stem)
                 if vp is None:
                     continue
-                b_v = int(row.get("Boredom", 0))
-                e_v = int(row.get("Engagement", 2))
-                c_v = int(row.get("Confusion", 0))
-                f_v = int(row.get("Frustration", 0))
+                b_v = int(row.get("Boredom") or 0)
+                e_v = int(row.get("Engagement") or 2)
+                c_v = int(row.get("Confusion") or 0)
+                f_v = int(row.get("Frustration") or 0)
                 state_4 = map_daisee_row_to_4state(b_v, e_v, c_v, f_v)
                 self.records.append((vp, c_v, state_4))
 

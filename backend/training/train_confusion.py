@@ -15,7 +15,7 @@ import numpy as np
 from sklearn.metrics import confusion_matrix, f1_score, roc_auc_score
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
@@ -199,10 +199,26 @@ def build_dataloaders(args: argparse.Namespace) -> Tuple[DataLoader, DataLoader,
     if nw > 0:
         loader_kwargs["prefetch_factor"] = 2
 
+    # 针对真实 DAiSEE 严重的类别长尾分布（专注~70% / 困惑~10% / 挫败~4%），自动构造四态均衡采样器，确保每个 Batch 均含充足正负对比簇
+    sampler = None
+    if isinstance(train_ds, CachedDAiSEEDataset):
+        st_labels = [int(torch.load(p, map_location="cpu", weights_only=False)["four_state"]) for p in train_ds.files]
+    elif isinstance(train_ds, RawDAiSEEVideoDataset):
+        st_labels = [rec[2] for rec in train_ds.records]
+    else:
+        st_labels = []
+
+    if st_labels:
+        counts = np.bincount(st_labels, minlength=4).astype(np.float64)
+        inv_w = 1.0 / np.maximum(counts, 1.0)
+        sample_weights = torch.tensor([inv_w[s] for s in st_labels], dtype=torch.double)
+        sampler = WeightedRandomSampler(sample_weights, num_samples=len(st_labels), replacement=True)
+
     train_loader = DataLoader(
         train_ds,
         batch_size=args.batch_size,
-        shuffle=True,
+        shuffle=(sampler is None),
+        sampler=sampler,
         drop_last=(len(train_ds) > args.batch_size),
         **loader_kwargs,
     )
@@ -225,7 +241,7 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=-1, help="DataLoader 读盘线程数（-1 自动：真实集=4，内存集=0）")
     parser.add_argument("--seq-len", type=int, default=12, help="每段视频采样时序帧数")
     parser.add_argument("--img-size", type=int, default=224, help="光学应变空间分辨率")
-    parser.add_argument("--lr", type=float, default=2.5e-4, help="初始学习率")
+    parser.add_argument("--lr", type=float, default=1.5e-4, help="初始学习率")
     parser.add_argument("--pretrained", action="store_true", help="加载 ImageNet 预训练 ConvNeXt-Tiny 权重")
     parser.add_argument("--no-freeze-stem", action="store_true", help="关闭 ConvNeXt 前两层冻结（默认开启浅层冻结提速）")
     parser.add_argument("--distill-student", action="store_true", default=True, help="训练后自动蒸馏轻量学生网")
