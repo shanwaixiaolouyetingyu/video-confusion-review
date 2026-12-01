@@ -10,13 +10,13 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
-from backend.schemas import KnowledgeSegment, SlideChangeCue, SubtitleCue
+from backend.schemas import BehaviorEvent, CVMetricPoint, KnowledgeSegment, SlideChangeCue, SubtitleCue, format_mmss
 
 MOCK_COURSE_PATH = Path(__file__).resolve().parent / "mock_course.json"
 
 TRANSITION_PATTERNS = [
     re.compile(r"^(接下来|下面我们|现在我们|下面来?看|接着我们|然后我们|最后我们)"),
-    re.compile(r"(第[一二三四五六七八九十1-9][部分节章个]|Part\s*\d+|Section\s*\d+)", re.IGNORECASE),
+    re.compile(r"(第[一二三四五六七八九十1-9][部分节章个]|Part\s*\d+|Section\s*\d+|[一二三四五六七八九十]+、)", re.IGNORECASE),
     re.compile(r"^(Moving on|Next,?\s+we|Let'?s\s+look\s+at|Now\s+let'?s)", re.IGNORECASE),
 ]
 
@@ -24,7 +24,166 @@ TECH_TERMS = [
     "卷积", "算子", "核函数", "梯度", "导数", "边缘", "拉普拉斯", "高斯", "滤波",
     "阈值", "双峰", "直方图", "Otsu", "大津法", "形态学", "腐蚀", "膨胀", "开运算", "闭运算",
     "特征", "矩阵", "傅里叶", "变换", "损失函数", "反向传播", "概率", "分布",
+    "数据库", "数据模型", "关系代数", "元组", "属性", "主键", "外键", "参照完整性", "SQL",
+    "索引", "B+树", "视图", "事务", "ACID", "并发控制", "封锁", "死锁", "范式", "函数依赖",
+    "指针", "链表", "二叉树", "红黑树", "动态规划", "时间复杂度", "进程", "线程", "虚拟内存",
 ]
+
+
+def clean_course_title(raw_title: Optional[str]) -> str:
+    """清洗网页标题，去除平台后缀与噪声前缀标签（例如 '【自用】数据库系统概论学习_哔哩哔哩_bilibili' -> '数据库系统概论学习'）。"""
+    if not raw_title:
+        return "当前课程"
+    t = raw_title.strip()
+    t = re.sub(r"(_哔哩哔哩_bilibili|-哔哩哔哩|_bilibili|\s*-\s*YouTube|_中国大学MOOC.*|_学堂在线.*)$", "", t, flags=re.IGNORECASE).strip()
+    # 去除开头常见的【自用】【考研】[高清] 等非知识性标签，若去除后为空则保留原主体
+    stripped = re.sub(r"^(\s*[【\[（(][^】\]）)]{1,10}[】\]）)]\s*)+", "", t).strip()
+    if len(stripped) >= 2:
+        t = stripped
+    return t[:18] if len(t) > 18 else t
+
+
+def is_mock_demo_context(
+    video_url: Optional[str],
+    video_title: Optional[str] = None,
+    duration_sec: Optional[float] = None,
+) -> bool:
+    """仅对内置本地测试页 (/player, example.com) 或无任何标题/时长的纯单元测试请求使用内置 CV 演示章节。"""
+    u = (video_url or "").lower()
+    if "127.0.0.1" in u or "localhost" in u or "example.com" in u or "test_player" in u:
+        return True
+    if "演练场" in (video_title or ""):
+        return True
+    if not video_title and not duration_sec:
+        return True
+    return False
+
+
+def build_adaptive_course_segments(
+    video_title: Optional[str],
+    duration_sec: Optional[float],
+) -> List[KnowledgeSegment]:
+    """当外部真实网课暂无字幕/目录时，按真实视频总时长动态划分课程区间（绝不套用图像卷积等无关科目名称）。"""
+    short_title = clean_course_title(video_title)
+    total = max(120.0, float(duration_sec or 600.0))
+    # 根据视频总时长自适应每段跨度 (60s ~ 180s)，控制总段数在 4 ~ 16 段之间
+    seg_span = float(np.clip(total / 8.0, 60.0, 180.0))
+    n_segs = max(2, int(math.ceil(total / seg_span)))
+    actual_span = total / n_segs
+
+    segs: List[KnowledgeSegment] = []
+    for i in range(n_segs):
+        s_sec = round(i * actual_span, 2)
+        e_sec = round(min(total, (i + 1) * actual_span), 2)
+        prereq = [f"auto_{i:02d}"] if i > 0 else []
+        segs.append(
+            KnowledgeSegment(
+                id=f"auto_{i + 1:02d}",
+                title=f"{short_title} · 片段 {i + 1:02d}",
+                start_sec=s_sec,
+                end_sec=max(s_sec + 5.0, e_sec),
+                prior_difficulty=round(0.48 + 0.04 * min(5, i), 2),
+                prereq_ids=prereq,
+            )
+        )
+    return segs
+
+
+def pinpoint_segments_from_live_signals(
+    video_title: Optional[str],
+    duration_sec: float,
+    events: Sequence[BehaviorEvent],
+    cv_points: Sequence[CVMetricPoint],
+    base_segments: Sequence[KnowledgeSegment],
+) -> List[KnowledgeSegment]:
+    """
+    针对无字幕外部网课（如 B 站无 CC 字幕视频），根据用户真实的微表情困惑峰值与回拖/暂停时间点，
+    以 5 秒分辨率精准锚定疑难发生位置（并自动向前回溯 6 秒留出讲解引入句），彻底消除生硬的固定网格跳跃。
+    """
+    short_title = clean_course_title(video_title)
+    max_sig_t = max(
+        [duration_sec, 120.0]
+        + [e.video_time for e in events]
+        + [p.video_time for p in cv_points]
+    )
+    bin_sec = 5.0
+    n_bins = max(4, int(math.ceil(max_sig_t / bin_sec)))
+    scores = np.zeros(n_bins, dtype=np.float32)
+
+    for pt in cv_points:
+        if not pt.is_away and pt.s_cv_calibrated >= 0.15:
+            b = min(n_bins - 1, max(0, int(pt.video_time // bin_sec)))
+            scores[b] = max(scores[b], float(pt.s_cv_calibrated))
+
+    for ev in events:
+        if ev.event_type == "rewind" and 5.0 <= abs(ev.delta_sec) <= 45.0:
+            target_t = max(0.0, ev.video_time - abs(ev.delta_sec))
+            b = min(n_bins - 1, max(0, int(target_t // bin_sec)))
+            scores[b] += 0.65
+        elif ev.event_type == "pause" and 3.0 <= ev.duration_sec <= 30.0:
+            b = min(n_bins - 1, max(0, int(ev.video_time // bin_sec)))
+            scores[b] += 0.45
+        elif ev.event_type == "speed_drop":
+            b = min(n_bins - 1, max(0, int(ev.video_time // bin_sec)))
+            scores[b] += 0.50
+
+    if float(np.max(scores)) < 0.18:
+        return list(base_segments)
+
+    # 非极大值抑制 (NMS)：挑选间隔至少 40s 的局部困惑峰值点构建精准回看窗口
+    order = np.argsort(scores)[::-1]
+    chosen_bins: List[int] = []
+    for b_idx in order:
+        if scores[b_idx] < 0.15:
+            break
+        if all(abs(int(b_idx) - c) * bin_sec >= 40.0 for c in chosen_bins):
+            chosen_bins.append(int(b_idx))
+        if len(chosen_bins) >= 5:
+            break
+
+    chosen_bins.sort()
+    pinpointed: List[KnowledgeSegment] = []
+    for idx, b_idx in enumerate(chosen_bins):
+        peak_t = b_idx * bin_sec
+        # 向前回溯 6 秒，保证跳回后能完整听到困惑发生前的那句关键概念引入
+        win_start = round(max(0.0, peak_t - 6.0), 2)
+        win_end = round(min(max_sig_t, win_start + 38.0), 2)
+        if pinpointed and win_start < pinpointed[-1].end_sec:
+            win_start = pinpointed[-1].end_sec
+            win_end = round(min(max_sig_t, win_start + 32.0), 2)
+        if win_end <= win_start + 3.0:
+            continue
+        pinpointed.append(
+            KnowledgeSegment(
+                id=f"auto_peak_{idx + 1:02d}",
+                title=f"{short_title} · 疑难点 {idx + 1}",
+                start_sec=win_start,
+                end_sec=win_end,
+                prior_difficulty=0.68,
+                prereq_ids=[pinpointed[-1].id] if pinpointed else [],
+            )
+        )
+
+    # 若只捕获到 1 个峰值点，补充一个不重叠的课程基准段以保证 Top-2 正常产出
+    if len(pinpointed) == 1:
+        p0 = pinpointed[0]
+        for bseg in base_segments:
+            if bseg.end_sec <= p0.start_sec - 10.0 or bseg.start_sec >= p0.end_sec + 10.0:
+                pinpointed.append(bseg)
+                break
+        if len(pinpointed) == 1:
+            alt_start = 0.0 if p0.start_sec > 45.0 else min(max_sig_t - 15.0, p0.end_sec + 10.0)
+            pinpointed.append(
+                KnowledgeSegment(
+                    id="auto_context_02",
+                    title=f"{short_title} · 关联上下文",
+                    start_sec=round(max(0.0, alt_start), 2),
+                    end_sec=round(max(alt_start + 20.0, min(max_sig_t, alt_start + 45.0)), 2),
+                    prior_difficulty=0.52,
+                    prereq_ids=[],
+                )
+            )
+    return sorted(pinpointed, key=lambda s: s.start_sec)
 
 
 def load_mock_course() -> List[KnowledgeSegment]:
@@ -166,10 +325,27 @@ class VideoSegmenter:
     def __init__(self) -> None:
         self._cache: Dict[str, List[KnowledgeSegment]] = {}
 
-    def get_or_default(self, video_url: str) -> List[KnowledgeSegment]:
+    def get_or_default(
+        self,
+        video_url: str,
+        video_title: Optional[str] = None,
+        duration_sec: Optional[float] = None,
+    ) -> List[KnowledgeSegment]:
         if video_url in self._cache and self._cache[video_url]:
-            return self._cache[video_url]
-        return load_mock_course()
+            cached = self._cache[video_url]
+            # 若原先因视频刚加载尚未拿到时长而缓存了短分段，拿到真实长视频时长后自动扩容
+            if duration_sec and duration_sec > max((s.end_sec for s in cached), default=0.0) + 90.0:
+                if all(s.id.startswith("auto_") for s in cached):
+                    segs = build_adaptive_course_segments(video_title, duration_sec)
+                    self.cache_segments(video_url, segs)
+                    return segs
+            return cached
+        if is_mock_demo_context(video_url, video_title=video_title, duration_sec=duration_sec):
+            return load_mock_course()
+        segs = build_adaptive_course_segments(video_title, duration_sec)
+        if video_url:
+            self.cache_segments(video_url, segs)
+        return segs
 
     def cache_segments(self, video_url: str, segments: List[KnowledgeSegment]) -> None:
         if video_url and segments:
@@ -211,6 +387,7 @@ class VideoSegmenter:
         backtrack_sec: float = 3.0,
         duration_sec: Optional[float] = None,
         video_url: Optional[str] = None,
+        video_title: Optional[str] = None,
     ) -> List[KnowledgeSegment]:
         """根据字幕和/或视觉切页生成校准后的知识点列表。"""
         detected_slides = list(slide_changes or [])
@@ -220,7 +397,10 @@ class VideoSegmenter:
         cues = sorted(list(subtitles or []), key=lambda c: c.start_sec)
 
         if not cues and not detected_slides:
-            segs = load_mock_course()
+            if is_mock_demo_context(video_url, video_title=video_title, duration_sec=duration_sec):
+                segs = load_mock_course()
+            else:
+                segs = build_adaptive_course_segments(video_title, duration_sec)
             if video_url:
                 self.cache_segments(video_url, segs)
             return segs

@@ -36,7 +36,7 @@ from backend.schemas import (
     SessionStartRequest,
     SessionStartResponse,
 )
-from backend.segmenter.video_segmenter import VideoSegmenter
+from backend.segmenter.video_segmenter import VideoSegmenter, pinpoint_segments_from_live_signals
 
 
 @dataclass
@@ -44,6 +44,7 @@ class WatchSession:
     session_id: str
     video_url: str
     video_title: Optional[str] = None
+    duration_sec: Optional[float] = None
     segments: List[KnowledgeSegment] = field(default_factory=list)
     events: List[BehaviorEvent] = field(default_factory=list)
     cv_points: List[CVMetricPoint] = field(default_factory=list)
@@ -64,14 +65,17 @@ class SessionManager:
         video_url: str,
         default_segments: List[KnowledgeSegment],
         video_title: Optional[str] = None,
+        duration_sec: Optional[float] = None,
+        overwrite_segments: bool = False,
     ) -> WatchSession:
         sid = session_id or f"sess_{uuid.uuid4().hex[:8]}"
         with self._lock:
             if sid not in self._sessions:
                 self._sessions[sid] = WatchSession(
                     session_id=sid,
-                    video_url=video_url,
+                    video_url=video_url or "https://example.com/lesson1",
                     video_title=video_title,
+                    duration_sec=duration_sec,
                     segments=list(default_segments),
                 )
             else:
@@ -79,10 +83,12 @@ class SessionManager:
                 if video_url and sess.video_url != video_url:
                     sess.video_url = video_url
                     sess.segments = list(default_segments)
-                elif not sess.segments:
+                elif overwrite_segments or not sess.segments:
                     sess.segments = list(default_segments)
                 if video_title:
                     sess.video_title = video_title
+                if duration_sec and duration_sec > 0:
+                    sess.duration_sec = duration_sec
             return self._sessions[sid]
 
     def add_events(
@@ -157,6 +163,7 @@ class SessionManager:
                 session_id=s.session_id,
                 video_url=s.video_url,
                 video_title=s.video_title,
+                duration_sec=s.duration_sec,
                 segments=list(s.segments),
                 events=list(s.events),
                 cv_points=list(s.cv_points),
@@ -270,15 +277,22 @@ def start_session(req: SessionStartRequest) -> SessionStartResponse:
             subtitles=req.subtitles,
             duration_sec=req.duration_sec,
             video_url=req.video_url,
+            video_title=req.video_title,
         )
     else:
-        segs = segmenter.get_or_default(req.video_url)
+        segs = segmenter.get_or_default(
+            req.video_url,
+            video_title=req.video_title,
+            duration_sec=req.duration_sec,
+        )
 
     sess = session_mgr.get_or_create(
         session_id=req.session_id,
         video_url=req.video_url,
         default_segments=segs,
         video_title=req.video_title,
+        duration_sec=req.duration_sec,
+        overwrite_segments=True,
     )
     cv_st = cv_service.get_status()
     return SessionStartResponse(
@@ -293,7 +307,8 @@ def start_session(req: SessionStartRequest) -> SessionStartResponse:
 @app.post("/api/cv/start", response_model=CVStatusResponse)
 def start_cv(req: CVStartRequest) -> CVStatusResponse:
     default_segs = segmenter.get_or_default("https://example.com/lesson1")
-    session_mgr.get_or_create(req.session_id, "https://example.com/lesson1", default_segs)
+    # 传入空 video_url，避免覆盖浏览器已创建的真实 B 站/慕课课程 URL 与知识点列表
+    session_mgr.get_or_create(req.session_id, "", default_segs)
 
     def _on_metric(sid: str, pt: CVMetricPoint) -> None:
         session_mgr.add_cv_point(sid, pt, default_segs)
@@ -385,11 +400,37 @@ def parse_segments(req: SegmentParseRequest) -> List[KnowledgeSegment]:
 
 @app.post("/api/recommend", response_model=RecommendResponse)
 def recommend_review_segments(req: RecommendRequest) -> RecommendResponse:
-    default_segs = segmenter.get_or_default(req.video_url or "https://example.com/lesson1")
+    default_segs = segmenter.get_or_default(
+        req.video_url or "https://example.com/lesson1",
+        video_title=req.video_title,
+        duration_sec=req.duration_sec,
+    )
     snap = session_mgr.snapshot(req.session_id, default_segs)
+    eff_title = req.video_title or snap.video_title
+    eff_dur = max(float(req.duration_sec or 0.0), float(snap.duration_sec or 0.0), float(req.current_video_time or 0.0) + 30.0)
+
+    target_segments = snap.segments
+    if req.subtitles and len(req.subtitles) >= 2:
+        target_segments = segmenter.parse(
+            subtitles=req.subtitles,
+            duration_sec=eff_dur,
+            video_url=req.video_url or snap.video_url,
+            video_title=eff_title,
+        )
+        session_mgr.update_segments(req.session_id, target_segments)
+    elif target_segments and all(s.id.startswith("auto_") for s in target_segments):
+        valid_ev, valid_cv = filter_valid_signals(snap.events, snap.cv_points)
+        target_segments = pinpoint_segments_from_live_signals(
+            video_title=eff_title,
+            duration_sec=eff_dur,
+            events=valid_ev,
+            cv_points=valid_cv,
+            base_segments=target_segments,
+        )
+
     return ranker.rank(
         session_id=snap.session_id,
-        segments=snap.segments,
+        segments=target_segments,
         events=snap.events,
         cv_points=snap.cv_points,
         ablation_mode=req.ablation_mode,

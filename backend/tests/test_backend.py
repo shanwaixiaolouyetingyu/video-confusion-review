@@ -407,3 +407,73 @@ def test_v2_antiglare_gaze_and_42m_deep_model_forward():
     assert stu_m < 8.0
 
 
+def test_external_bilibili_database_course_pinpoints_real_confusion_peaks():
+    """验证观看外部 B 站《数据库系统概论学习》(32:25) 时，绝不串出内置 CV 演示标题，且精准定位真实困惑秒数。"""
+    sid = "sess_bili_db_1945"
+    bili_url = "https://www.bilibili.com/video/BV1db411x7x"
+    raw_title = "【自用】数据库系统概论学习_哔哩哔哩_bilibili"
+
+    r1 = client.post(
+        "/api/session/start",
+        json={
+            "session_id": sid,
+            "video_url": bili_url,
+            "video_title": raw_title,
+            "duration_sec": 1945.0,
+        },
+    )
+    assert r1.status_code == 200
+    segs = r1.json()["segments"]
+    assert all("图像卷积" not in s["title"] and "边缘检测" not in s["title"] for s in segs)
+    assert all("数据库系统概论学习" in s["title"] for s in segs)
+
+    # 模拟用户在 04:10 (250s) 和 18:30 (1110s) 出现微表情困惑与回拖
+    client.post(
+        f"/api/cv/points?session_id={sid}",
+        json=[
+            {
+                "video_time": 250.0,
+                "flow_micro_score": 0.78,
+                "au_confusion_score": 0.81,
+                "yaw": 1.0,
+                "pitch": -2.0,
+                "roll": 10.0,
+                "is_away": False,
+                "s_cv_calibrated": 0.82,
+            },
+            {
+                "video_time": 1110.0,
+                "flow_micro_score": 0.74,
+                "au_confusion_score": 0.76,
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "roll": 0.0,
+                "is_away": False,
+                "s_cv_calibrated": 0.79,
+            },
+        ],
+    )
+
+    r_rec = client.post(
+        "/api/recommend",
+        json={
+            "session_id": sid,
+            "video_url": bili_url,
+            "video_title": raw_title,
+            "duration_sec": 1945.0,
+            "current_video_time": 1200.0,
+        },
+    )
+    assert r_rec.status_code == 200
+    recs = r_rec.json()["recommendations"]
+    assert len(recs) == 2
+    for item in recs:
+        assert "数据库系统概论学习" in item["title"]
+        assert "图像卷积" not in item["title"]
+        assert "边缘检测" not in item["title"]
+    starts = sorted(item["start_sec"] for item in recs)
+    assert 238.0 <= starts[0] <= 252.0
+    assert 1098.0 <= starts[1] <= 1112.0
+
+
+

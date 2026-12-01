@@ -161,7 +161,10 @@ class SegmentParseRequest(BaseModel):
 class RecommendRequest(BaseModel):
     session_id: str
     video_url: Optional[str] = None
+    video_title: Optional[str] = None
+    duration_sec: Optional[float] = None
     current_video_time: Optional[float] = None
+    subtitles: Optional[List[SubtitleCue]] = None
     ablation_mode: Literal["auto", "multimodal", "behavior_only", "cv_only"] = "auto"
 
 

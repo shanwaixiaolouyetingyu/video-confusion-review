@@ -4,6 +4,9 @@
     <content url="file://$MODULE_DIR$">
       <excludeFolder url="file://$MODULE_DIR$/.venv" />
       <excludeFolder url="file://$MODULE_DIR$/backend/models" />
+      <excludeFolder url="file://$MODULE_DIR$/backend/checkpoints" />
+      <excludeFolder url="file://$MODULE_DIR$/data" />
+      <excludeFolder url="file://$MODULE_DIR$/.pytest_cache" />
     </content>
     <orderEntry type="jdk" jdkName="~\PycharmProjects\video-confusion-review\.venv" jdkType="Python SDK" />
     <orderEntry type="sourceFolder" forTests="false" />

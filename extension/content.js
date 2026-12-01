@@ -18,6 +18,8 @@
     pauseVideoSec: 0,
     isProgrammaticJump: false,
     segments: [],
+    liveSubtitles: [],
+    lastLiveSubText: "",
     overlayEl: null
   };
 
@@ -107,28 +109,108 @@
     return null;
   }
 
+  function extractCleanCourseTitle() {
+    const h1 = document.querySelector("h1.video-title, .video-title, .course-title, h1");
+    let mainTitle = (h1 && h1.textContent ? h1.textContent.trim() : "") || document.title || "当前网课";
+    mainTitle = mainTitle.replace(/(_哔哩哔哩_bilibili|-哔哩哔哩|\s*-\s*YouTube)$/i, "").trim();
+    const activePart = document.querySelector(".video-pod__item.is-active .title, .multi-page .list-box li.on a, .cur-list li.on a");
+    if (activePart && activePart.textContent) {
+      const pText = activePart.textContent.trim();
+      if (pText && !mainTitle.includes(pText)) {
+        return `${mainTitle.slice(0, 10)} · ${pText.slice(0, 12)}`;
+      }
+    }
+    return mainTitle;
+  }
+
+  function parseTimestampSec(str) {
+    const parts = str.split(":").map((n) => parseInt(n, 10));
+    if (parts.some((n) => Number.isNaN(n))) return null;
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    return null;
+  }
+
+  function extractDescriptionChapters(durationSec) {
+    const descEl = document.querySelector("#v_desc, .desc-info-text, .video-desc-container, #description");
+    if (!descEl || !descEl.textContent) return null;
+    const regex = /(\d{1,2}:\d{2}(?::\d{2})?)\s+([^\n\r]{2,26})/g;
+    const found = [];
+    let m;
+    while ((m = regex.exec(descEl.textContent)) !== null) {
+      const sec = parseTimestampSec(m[1]);
+      if (sec !== null && (!durationSec || sec < durationSec)) {
+        found.push({ start_sec: sec, title: m[2].trim() });
+      }
+    }
+    if (found.length < 2) return null;
+    found.sort((a, b) => a.start_sec - b.start_sec);
+    return found.map((item, idx) => ({
+      start_sec: item.start_sec,
+      end_sec: idx + 1 < found.length ? found[idx + 1].start_sec : Math.max(item.start_sec + 30, durationSec || item.start_sec + 120),
+      text: `接下来讲解${item.title}`
+    }));
+  }
+
+  function collectLiveDomSubtitle(video) {
+    if (!video) return;
+    const subEl = document.querySelector(".bpx-player-subtitle-panel-text, .bilibili-player-video-subtitle, .vjs-text-track-cue");
+    if (!subEl || !subEl.textContent) return;
+    const txt = subEl.textContent.trim();
+    if (!txt || txt === state.lastLiveSubText) return;
+    state.lastLiveSubText = txt;
+    const nowSec = Math.max(0, Number(video.currentTime || 0));
+    if (state.liveSubtitles.length > 0) {
+      const prev = state.liveSubtitles[state.liveSubtitles.length - 1];
+      if (nowSec > prev.start_sec) {
+        prev.end_sec = Number(Math.min(nowSec, prev.start_sec + 8.0).toFixed(2));
+      }
+    }
+    state.liveSubtitles.push({
+      start_sec: Number(nowSec.toFixed(2)),
+      end_sec: Number((nowSec + 4.0).toFixed(2)),
+      text: txt
+    });
+  }
+
+  function gatherBestSubtitles(video) {
+    const direct = extractPageSubtitles(video);
+    if (direct && direct.length > 0) return direct;
+    const dur = video && Number.isFinite(video.duration) ? video.duration : null;
+    const chapters = extractDescriptionChapters(dur);
+    if (chapters && chapters.length >= 2) return chapters;
+    if (state.liveSubtitles.length >= 3) return state.liveSubtitles;
+    return null;
+  }
+
+  async function syncSessionMetadata(video) {
+    if (!video) return;
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? Number(video.duration) : null;
+    const subtitles = gatherBestSubtitles(video);
+    const resp = await apiCall("POST", "/api/session/start", {
+      session_id: state.sessionId,
+      video_url: state.videoUrl,
+      video_title: extractCleanCourseTitle(),
+      duration_sec: dur,
+      subtitles
+    });
+    if (resp && resp.ok && resp.data && Array.isArray(resp.data.segments)) {
+      state.segments = resp.data.segments;
+    }
+  }
+
   async function initSessionForVideo(video) {
     state.sessionId = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     state.videoUrl = cleanVideoUrl(location.href);
     state.eventQueue = [];
+    state.liveSubtitles = [];
+    state.lastLiveSubText = "";
     state.stablePlayheadSec = Number(video.currentTime || 0);
     state.lastPlaybackRate = Number(video.playbackRate || 1.0);
     state.pauseStartedWallMs = null;
 
     document.documentElement.dataset.vcrSessionId = state.sessionId;
-
-    const subtitles = extractPageSubtitles(video);
-    const resp = await apiCall("POST", "/api/session/start", {
-      session_id: state.sessionId,
-      video_url: state.videoUrl,
-      video_title: document.title || "Online Lesson",
-      duration_sec: Number.isFinite(video.duration) ? video.duration : null,
-      subtitles
-    });
-
-    if (resp && resp.ok && resp.data && Array.isArray(resp.data.segments)) {
-      state.segments = resp.data.segments;
-    }
+    await syncSessionMetadata(video);
 
     window.dispatchEvent(
       new CustomEvent("vcr:session-ready", {
@@ -178,6 +260,11 @@
       if (!video.seeking && !state.isProgrammaticJump) {
         state.stablePlayheadSec = Number(video.currentTime || 0);
       }
+      collectLiveDomSubtitle(video);
+    };
+
+    const onLoadedMetadata = () => {
+      syncSessionMetadata(video);
     };
 
     const onSeeking = () => {
@@ -253,6 +340,7 @@
       await requestAndShowRecommendations();
     };
 
+    video.addEventListener("loadedmetadata", onLoadedMetadata);
     video.addEventListener("timeupdate", onTimeUpdate);
     video.addEventListener("seeking", onSeeking);
     video.addEventListener("seeked", onSeeked);
@@ -262,6 +350,7 @@
     video.addEventListener("ended", onEnded);
 
     state.cleanupFns.push(() => {
+      video.removeEventListener("loadedmetadata", onLoadedMetadata);
       video.removeEventListener("timeupdate", onTimeUpdate);
       video.removeEventListener("seeking", onSeeking);
       video.removeEventListener("seeked", onSeeked);
@@ -394,10 +483,15 @@
 
   async function requestAndShowRecommendations() {
     await flushEvents();
+    const v = state.activeVideo;
+    const dur = v && Number.isFinite(v.duration) && v.duration > 0 ? Number(v.duration) : null;
     const resp = await apiCall("POST", "/api/recommend", {
       session_id: state.sessionId,
       video_url: state.videoUrl,
-      current_video_time: state.activeVideo ? Number(state.activeVideo.currentTime || 0) : 0
+      video_title: extractCleanCourseTitle(),
+      duration_sec: dur,
+      current_video_time: v ? Number(v.currentTime || 0) : 0,
+      subtitles: gatherBestSubtitles(v)
     });
     if (resp && resp.ok && resp.data) {
       renderRecommendationOverlay(resp.data);
