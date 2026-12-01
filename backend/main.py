@@ -306,7 +306,7 @@ def start_session(req: SessionStartRequest) -> SessionStartResponse:
 
 @app.post("/api/cv/start", response_model=CVStatusResponse)
 def start_cv(req: CVStartRequest) -> CVStatusResponse:
-    default_segs = segmenter.get_or_default("https://example.com/lesson1")
+    default_segs = segmenter.get_or_default("https://live-course.local/watch")
     # 传入空 video_url，避免覆盖浏览器已创建的真实 B 站/慕课课程 URL 与知识点列表
     session_mgr.get_or_create(req.session_id, "", default_segs)
 
@@ -339,8 +339,9 @@ def sync_cv_clock(req: CVSyncRequest) -> dict:
         is_playing=req.is_playing,
         playback_rate=req.playback_rate,
         screen_luma=req.screen_luma,
+        session_id=req.session_id,
     )
-    return {"ok": True, "video_time": req.video_time}
+    return {"ok": True, "video_time": req.video_time, "session_id": req.session_id}
 
 
 @app.post("/api/cv/points")
@@ -372,6 +373,7 @@ def report_events(payload: Union[EventsBatchRequest, List[BehaviorEvent]]) -> di
             video_time=curr_vt,
             is_playing=True if is_playing is None else is_playing,
             playback_rate=1.0 if playback_rate is None else playback_rate,
+            session_id=fallback_sid,
         )
 
     accepted = session_mgr.add_events(
@@ -401,7 +403,7 @@ def parse_segments(req: SegmentParseRequest) -> List[KnowledgeSegment]:
 @app.post("/api/recommend", response_model=RecommendResponse)
 def recommend_review_segments(req: RecommendRequest) -> RecommendResponse:
     default_segs = segmenter.get_or_default(
-        req.video_url or "https://example.com/lesson1",
+        req.video_url or "https://live-course.local/watch",
         video_title=req.video_title,
         duration_sec=req.duration_sec,
     )
@@ -410,6 +412,11 @@ def recommend_review_segments(req: RecommendRequest) -> RecommendResponse:
     eff_dur = max(float(req.duration_sec or 0.0), float(snap.duration_sec or 0.0), float(req.current_video_time or 0.0) + 30.0)
 
     target_segments = snap.segments
+    # 若该会话此前因未挂载而存有旧版演示段，但当前请求携带了真实网课 URL/标题，立即修正为真实网课分段
+    if req.video_url and "example.com" not in req.video_url and "127.0.0.1" not in req.video_url and "cv101" not in req.video_url:
+        if any(s.title in ("图像卷积", "边缘检测") for s in target_segments):
+            target_segments = default_segs
+            session_mgr.update_segments(req.session_id, target_segments)
     if req.subtitles and len(req.subtitles) >= 2:
         target_segments = segmenter.parse(
             subtitles=req.subtitles,

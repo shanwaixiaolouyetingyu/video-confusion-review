@@ -476,4 +476,25 @@ def test_external_bilibili_database_course_pinpoints_real_confusion_peaks():
     assert 1098.0 <= starts[1] <= 1112.0
 
 
+def test_popup_unmounted_fallback_with_tab_title_never_shows_cv_mock():
+    """验证即使旧标签页尚未挂载 <video>，Popup 携带当前标签页标题兜底请求时也绝不串出『图像卷积/边缘检测』。"""
+    sid = "sess_popup_default"
+    r_rec = client.post(
+        "/api/recommend",
+        json={
+            "session_id": sid,
+            "video_url": "https://mooc1.chaoxing.com/mycourse/studentstudy",
+            "video_title": "第1章 绪论 - 数据库系统概论",
+            "current_video_time": 125.0,
+        },
+    )
+    assert r_rec.status_code == 200
+    recs = r_rec.json()["recommendations"]
+    assert len(recs) == 2
+    for item in recs:
+        assert "图像卷积" not in item["title"]
+        assert "边缘检测" not in item["title"]
+        assert "数据库系统概论" in item["title"] or "第1章" in item["title"]
+
+
 

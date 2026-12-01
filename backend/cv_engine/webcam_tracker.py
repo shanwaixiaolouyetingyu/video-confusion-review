@@ -681,8 +681,11 @@ class WebcamTrackerService:
         is_playing: bool = True,
         playback_rate: float = 1.0,
         screen_luma: Optional[float] = None,
+        session_id: Optional[str] = None,
     ) -> None:
         with self._lock:
+            if session_id:
+                self._session_id = session_id
             self._base_video_time = max(0.0, float(video_time))
             self._base_wall_ts = time.monotonic()
             self._is_playing = bool(is_playing)
@@ -812,6 +815,7 @@ class WebcamTrackerService:
 
                 emit_now = (t0 - last_emit_ts) >= 0.20
                 with self._lock:
+                    active_sid = self._session_id or session_id
                     self._calibrating = debug.calibrating
                     self._calibration_progress = debug.calibration_progress
                     self._fps = debug.fps
@@ -821,7 +825,7 @@ class WebcamTrackerService:
 
                 if emit_now:
                     last_emit_ts = t0
-                    on_metric(session_id, point)
+                    on_metric(active_sid, point)
 
                 elapsed = time.monotonic() - t0
                 if target_dt - elapsed > 0.001:

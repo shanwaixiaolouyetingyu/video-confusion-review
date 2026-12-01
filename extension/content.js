@@ -481,14 +481,18 @@
     positionOverlayNearVideo();
   }
 
-  async function requestAndShowRecommendations() {
+  async function requestAndShowRecommendations(overrideTitle, overrideUrl) {
     await flushEvents();
-    const v = state.activeVideo;
+    const v = state.activeVideo || findLargestVisibleVideo();
     const dur = v && Number.isFinite(v.duration) && v.duration > 0 ? Number(v.duration) : null;
+    const rawTitle = extractCleanCourseTitle();
+    const bestTitle = (!rawTitle || rawTitle === "当前网课" || rawTitle === "Online Lesson") && overrideTitle
+      ? overrideTitle.replace(/(_哔哩哔哩_bilibili|-哔哩哔哩|\s*-\s*YouTube)$/i, "").trim()
+      : rawTitle;
     const resp = await apiCall("POST", "/api/recommend", {
       session_id: state.sessionId,
-      video_url: state.videoUrl,
-      video_title: extractCleanCourseTitle(),
+      video_url: overrideUrl || state.videoUrl,
+      video_title: bestTitle,
       duration_sec: dur,
       current_video_time: v ? Number(v.currentTime || 0) : 0,
       subtitles: gatherBestSubtitles(v)
@@ -521,31 +525,67 @@
     requestAndShowRecommendations();
   });
 
-  // 响应扩展 Popup 消息
+  // 响应扩展 Popup 消息（兼容多层 iframe 视频播放器，如超星学习通/中国大学MOOC/嵌入式B站）
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || !msg.type) {
       return false;
     }
+    const isTop = window === window.top;
     if (msg.type === "GET_PLAYER_STATE") {
-      const v = state.activeVideo;
-      sendResponse({
-        mounted: Boolean(v),
-        sessionId: state.sessionId,
-        videoUrl: state.videoUrl,
-        currentTime: v ? Number(v.currentTime || 0) : 0,
-        duration: v && Number.isFinite(v.duration) ? Number(v.duration) : 0
-      });
-      return false;
+      const v = state.activeVideo || findLargestVisibleVideo();
+      if (v && !state.activeVideo) {
+        bindVideoElement(v);
+      }
+      if (v) {
+        sendResponse({
+          mounted: true,
+          sessionId: state.sessionId,
+          videoUrl: state.videoUrl,
+          currentTime: Number(v.currentTime || 0),
+          duration: Number.isFinite(v.duration) ? Number(v.duration) : 0
+        });
+        return false;
+      }
+      // 子 iframe 若无 <video> 直接忽略，让真正含 <video> 的 iframe 抢先响应
+      if (!isTop) {
+        return false;
+      }
+      // 顶层窗口若自身无 <video>，延迟 100ms 兜底返回，优先让含 <video> 的子 iframe 响应
+      setTimeout(() => {
+        sendResponse({
+          mounted: false,
+          sessionId: state.sessionId,
+          videoUrl: state.videoUrl,
+          currentTime: 0,
+          duration: 0
+        });
+      }, 100);
+      return true;
     }
     if (msg.type === "TRIGGER_RECOMMEND") {
-      requestAndShowRecommendations().then((data) => {
+      const v = state.activeVideo || findLargestVisibleVideo();
+      if (!v && !isTop) {
+        return false;
+      }
+      if (!v && isTop) {
+        setTimeout(() => {
+          requestAndShowRecommendations(msg.tabTitle, msg.tabUrl).then((data) => {
+            sendResponse({ ok: Boolean(data), data });
+          });
+        }, 120);
+        return true;
+      }
+      requestAndShowRecommendations(msg.tabTitle, msg.tabUrl).then((data) => {
         sendResponse({ ok: Boolean(data), data });
       });
       return true;
     }
     if (msg.type === "JUMP_TO_TIME") {
       const v = state.activeVideo || findLargestVisibleVideo();
-      if (v && msg.startSec !== undefined) {
+      if (!v) {
+        return false;
+      }
+      if (msg.startSec !== undefined) {
         state.isProgrammaticJump = true;
         v.currentTime = Number(msg.startSec);
         v.play().catch(() => {});

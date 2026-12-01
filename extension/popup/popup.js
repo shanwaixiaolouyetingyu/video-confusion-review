@@ -11,9 +11,13 @@ const btnRecommend = document.getElementById("btn-recommend");
 const recContainer = document.getElementById("rec-container");
 
 let activeTabId = null;
+let activeTabUrl = "https://live-course.local/watch";
+let activeTabTitle = "当前网课";
 let currentSessionId = "sess_popup_default";
 let currentVideoTime = 0;
+let currentDurationSec = null;
 let togglePending = false;
+let triedAutoInject = false;
 
 function apiCall(method, path, body) {
   return new Promise((resolve) => {
@@ -34,29 +38,60 @@ function formatMMSS(sec) {
   return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
 }
 
+async function tryInjectContentScript(tabId) {
+  if (triedAutoInject || !chrome.scripting) return;
+  triedAutoInject = true;
+  try {
+    await chrome.scripting.insertCSS({
+      target: { tabId, allFrames: true },
+      files: ["overlay.css"]
+    }).catch(() => {});
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ["content.js"]
+    });
+  } catch {
+    // chrome:// 等受保护内部页面不可注入，正常忽略
+  }
+}
+
 async function queryActiveTabPlayer() {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tabs || tabs.length === 0) {
     return;
   }
   activeTabId = tabs[0].id;
-  try {
-    chrome.tabs.sendMessage(activeTabId, { type: "GET_PLAYER_STATE" }, (resp) => {
-      if (chrome.runtime.lastError || !resp) {
-        mVideo.textContent = "未挂载";
-        return;
-      }
-      if (resp.mounted) {
-        currentSessionId = resp.sessionId || currentSessionId;
-        currentVideoTime = resp.currentTime || 0;
-        mVideo.textContent = formatMMSS(resp.currentTime);
-      } else {
-        mVideo.textContent = "无视频";
-      }
-    });
-  } catch {
-    mVideo.textContent = "未挂载";
+  if (tabs[0].url && /^https?:/i.test(tabs[0].url)) {
+    activeTabUrl = tabs[0].url;
   }
+  if (tabs[0].title) {
+    activeTabTitle = tabs[0].title;
+  }
+
+  return new Promise((resolve) => {
+    try {
+      chrome.tabs.sendMessage(activeTabId, { type: "GET_PLAYER_STATE" }, async (resp) => {
+        if (chrome.runtime.lastError || !resp) {
+          await tryInjectContentScript(activeTabId);
+          mVideo.textContent = "自动挂载中";
+          resolve();
+          return;
+        }
+        if (resp.mounted) {
+          currentSessionId = resp.sessionId || currentSessionId;
+          currentVideoTime = resp.currentTime || 0;
+          currentDurationSec = resp.duration > 0 ? resp.duration : currentDurationSec;
+          mVideo.textContent = formatMMSS(resp.currentTime);
+        } else {
+          mVideo.textContent = "无视频";
+        }
+        resolve();
+      });
+    } catch {
+      mVideo.textContent = "未挂载";
+      resolve();
+    }
+  });
 }
 
 async function refreshStatus() {
@@ -74,6 +109,15 @@ async function refreshStatus() {
   const st = resp.data;
   if (!togglePending) {
     cvToggle.checked = Boolean(st.running);
+  }
+  // 若摄像头已在运行，但页面刚完成自动挂载获得了真实课程 sessionId，自动将视觉流无缝绑定到当前课程会话
+  if (st.running && currentSessionId !== "sess_popup_default" && st.session_id !== currentSessionId) {
+    apiCall("POST", "/api/cv/sync", {
+      session_id: currentSessionId,
+      video_time: currentVideoTime,
+      is_playing: true,
+      playback_rate: 1.0
+    });
   }
 
   if (st.error && !st.running) {
@@ -159,21 +203,31 @@ function renderPopupRecommendations(recData) {
 
 btnRecommend.addEventListener("click", async () => {
   btnRecommend.textContent = "正在融合计算 Top-2 片段...";
+  const fallbackPayload = {
+    session_id: currentSessionId,
+    video_url: activeTabUrl,
+    video_title: activeTabTitle,
+    duration_sec: currentDurationSec,
+    current_video_time: currentVideoTime
+  };
   if (activeTabId) {
-    chrome.tabs.sendMessage(activeTabId, { type: "TRIGGER_RECOMMEND" }, async (resp) => {
-      btnRecommend.textContent = "生成本节 Top-2 复习建议";
-      if (!chrome.runtime.lastError && resp && resp.ok && resp.data) {
-        renderPopupRecommendations(resp.data);
-      } else {
-        // 若当前页未注入 content.js，直接查询当前会话作为兜底预览
-        const direct = await apiCall("POST", "/api/recommend", { session_id: currentSessionId });
-        if (direct.ok && direct.data) {
-          renderPopupRecommendations(direct.data);
+    chrome.tabs.sendMessage(
+      activeTabId,
+      { type: "TRIGGER_RECOMMEND", tabTitle: activeTabTitle, tabUrl: activeTabUrl },
+      async (resp) => {
+        btnRecommend.textContent = "生成本节 Top-2 复习建议";
+        if (!chrome.runtime.lastError && resp && resp.ok && resp.data) {
+          renderPopupRecommendations(resp.data);
+        } else {
+          const direct = await apiCall("POST", "/api/recommend", fallbackPayload);
+          if (direct.ok && direct.data) {
+            renderPopupRecommendations(direct.data);
+          }
         }
       }
-    });
+    );
   } else {
-    const direct = await apiCall("POST", "/api/recommend", { session_id: currentSessionId });
+    const direct = await apiCall("POST", "/api/recommend", fallbackPayload);
     btnRecommend.textContent = "生成本节 Top-2 复习建议";
     if (direct.ok && direct.data) {
       renderPopupRecommendations(direct.data);
