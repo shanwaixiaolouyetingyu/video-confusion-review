@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import sys
 import threading
 import uuid
@@ -173,10 +174,18 @@ ranker = ConfusionRanker(window_sec=5.0)
 session_mgr = SessionManager()
 cv_service = WebcamTrackerService()
 
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    cv_service.warmup_async()
+    yield
+    cv_service.stop()
+
+
 app = FastAPI(
     title="Video Confusion Review Local Service",
     description="跨站在线视频学习困惑定位与 Top-2 精准回看端侧服务（零原始人脸帧落盘）",
     version="1.0.0",
+    lifespan=_lifespan,
 )
 
 app.add_middleware(

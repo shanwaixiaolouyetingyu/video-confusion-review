@@ -636,6 +636,8 @@ class WebcamTrackerService:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._engine_lock = threading.Lock()
+        self._cached_engine: Optional[WebcamConfusionEngine] = None
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
 
@@ -653,6 +655,25 @@ class WebcamTrackerService:
         self._is_playing: bool = True
         self._playback_rate: float = 1.0
         self._screen_luma: float = 0.5
+
+    def warmup_async(self) -> None:
+        """后台预热 MediaPipe 与 42M CUDA 模型及 cuDNN 算子，使浏览器插件开关秒级响应且丝滑推进校准。"""
+        def _warm() -> None:
+            try:
+                with self._engine_lock:
+                    if self._cached_engine is None:
+                        eng = WebcamConfusionEngine()
+                        if eng._dl_runtime.available:
+                            dummy_img = np.zeros((224, 224, 3), dtype=np.uint8)
+                            dummy_nodes = np.zeros((7, 16), dtype=np.float32)
+                            for _ in range(4):
+                                eng._dl_runtime.step(dummy_img, dummy_nodes, calibrating=True)
+                            eng.reset_session()
+                        self._cached_engine = eng
+            except Exception as exc:
+                print(f"[WARN] 端侧视觉引擎后台预热失败: {exc}", file=sys.stderr)
+
+        threading.Thread(target=_warm, daemon=True, name="CVEngineWarmup").start()
 
     def sync_video_clock(
         self,
@@ -762,7 +783,13 @@ class WebcamTrackerService:
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
             cap.set(cv2.CAP_PROP_FPS, 30)
 
-            engine = WebcamConfusionEngine()
+            with self._engine_lock:
+                if self._cached_engine is None:
+                    self._cached_engine = WebcamConfusionEngine()
+                else:
+                    self._cached_engine.reset_session()
+                engine = self._cached_engine
+
             target_dt = 1.0 / 30.0
             last_emit_ts = 0.0
 
@@ -774,7 +801,7 @@ class WebcamTrackerService:
                         cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                         continue
                     with self._lock:
-                        self._error = "摄像头视频流中断"
+                        self._error = "摄像头视频流中断（请检查是否被其他程序占用）"
                         self._running = False
                     break
 
@@ -800,6 +827,7 @@ class WebcamTrackerService:
                 if target_dt - elapsed > 0.001:
                     time.sleep(target_dt - elapsed)
         except Exception as exc:  # pragma: no cover
+            print(f"[ERROR] 端侧视觉推理线程异常退出: {exc}", file=sys.stderr)
             with self._lock:
                 self._error = f"端侧视觉推理异常: {exc}"
                 self._running = False
@@ -807,8 +835,6 @@ class WebcamTrackerService:
         finally:
             if cap is not None:
                 cap.release()
-            if engine is not None:
-                engine.close()
 
 
 def draw_demo_hud(frame_bgr: np.ndarray, debug: FrameDebugInfo) -> np.ndarray:

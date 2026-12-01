@@ -13,6 +13,7 @@ const recContainer = document.getElementById("rec-container");
 let activeTabId = null;
 let currentSessionId = "sess_popup_default";
 let currentVideoTime = 0;
+let togglePending = false;
 
 function apiCall(method, path, body) {
   return new Promise((resolve) => {
@@ -71,11 +72,13 @@ async function refreshStatus() {
   serviceBadge.className = "badge online";
 
   const st = resp.data;
-  cvToggle.checked = Boolean(st.running);
+  if (!togglePending) {
+    cvToggle.checked = Boolean(st.running);
+  }
 
   if (st.error && !st.running) {
-    calibLabel.textContent = "摄像头状态提示";
-    calibPct.textContent = "行为降级模式";
+    calibLabel.textContent = st.error.slice(0, 26);
+    calibPct.textContent = "已降级";
     calibBar.style.width = "0%";
     mAway.textContent = "仅行为";
     return;
@@ -110,16 +113,21 @@ async function refreshStatus() {
 }
 
 cvToggle.addEventListener("change", async () => {
-  if (cvToggle.checked) {
-    await apiCall("POST", "/api/cv/start", {
-      session_id: currentSessionId,
-      camera_index: 0,
-      initial_video_time: currentVideoTime
-    });
-  } else {
-    await apiCall("POST", "/api/cv/stop", { session_id: currentSessionId });
+  togglePending = true;
+  try {
+    if (cvToggle.checked) {
+      await apiCall("POST", "/api/cv/start", {
+        session_id: currentSessionId,
+        camera_index: 0,
+        initial_video_time: currentVideoTime
+      });
+    } else {
+      await apiCall("POST", "/api/cv/stop", { session_id: currentSessionId });
+    }
+  } finally {
+    togglePending = false;
+    setTimeout(refreshStatus, 200);
   }
-  setTimeout(refreshStatus, 250);
 });
 
 function renderPopupRecommendations(recData) {
