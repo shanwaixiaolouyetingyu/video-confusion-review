@@ -293,8 +293,6 @@ class ConfusionRanker:
             return RecommendResponse(session_id=session_id, mode="empty", recommendations=[])
 
         valid_events, valid_cv = filter_valid_signals(events, cv_points)
-        max_end = max(s.end_sec for s in segments)
-        _ = build_5s_sliding_windows(max_end, valid_events, valid_cv, window_sec=self.window_sec)
 
         raw_diags = []
         for seg in segments:

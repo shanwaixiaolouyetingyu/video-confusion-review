@@ -409,7 +409,11 @@ def recommend_review_segments(req: RecommendRequest) -> RecommendResponse:
     )
     snap = session_mgr.snapshot(req.session_id, default_segs)
     eff_title = req.video_title or snap.video_title
-    eff_dur = max(float(req.duration_sec or 0.0), float(snap.duration_sec or 0.0), float(req.current_video_time or 0.0) + 30.0)
+    known_duration = req.duration_sec or snap.duration_sec
+    eff_dur = known_duration or max(
+        max((s.end_sec for s in snap.segments), default=0.0),
+        float(req.current_video_time or 0.0) + 30.0,
+    )
 
     target_segments = snap.segments
     # 若该会话此前因未挂载而存有旧版演示段，但当前请求携带了真实网课 URL/标题，立即修正为真实网课分段
@@ -426,6 +430,10 @@ def recommend_review_segments(req: RecommendRequest) -> RecommendResponse:
         )
         session_mgr.update_segments(req.session_id, target_segments)
     elif target_segments and all(s.id.startswith("auto_") for s in target_segments):
+        if known_duration and target_segments[-1].end_sec != known_duration:
+            target_segments = segmenter.get_or_default(
+                req.video_url or snap.video_url, eff_title, known_duration
+            )
         valid_ev, valid_cv = filter_valid_signals(snap.events, snap.cv_points)
         target_segments = pinpoint_segments_from_live_signals(
             video_title=eff_title,

@@ -65,23 +65,23 @@ def build_adaptive_course_segments(
 ) -> List[KnowledgeSegment]:
     """当外部真实网课暂无字幕/目录时，按真实视频总时长动态划分课程区间（绝不套用图像卷积等无关科目名称）。"""
     short_title = clean_course_title(video_title)
-    total = max(120.0, float(duration_sec or 600.0))
-    # 根据视频总时长自适应每段跨度 (60s ~ 180s)，控制总段数在 4 ~ 16 段之间
+    total = duration_sec if duration_sec and duration_sec > 0 else 600.0
+    # 按视频时长估算每段跨度，极短视频只保留一段。
     seg_span = float(np.clip(total / 8.0, 60.0, 180.0))
-    n_segs = max(2, int(math.ceil(total / seg_span)))
+    n_segs = max(2 if total >= 10 else 1, math.ceil(total / seg_span))
     actual_span = total / n_segs
 
     segs: List[KnowledgeSegment] = []
     for i in range(n_segs):
         s_sec = round(i * actual_span, 2)
-        e_sec = round(min(total, (i + 1) * actual_span), 2)
+        e_sec = total if i == n_segs - 1 else round((i + 1) * actual_span, 2)
         prereq = [f"auto_{i:02d}"] if i > 0 else []
         segs.append(
             KnowledgeSegment(
                 id=f"auto_{i + 1:02d}",
                 title=f"{short_title} · 片段 {i + 1:02d}",
                 start_sec=s_sec,
-                end_sec=max(s_sec + 5.0, e_sec),
+                end_sec=e_sec,
                 prior_difficulty=round(0.48 + 0.04 * min(5, i), 2),
                 prereq_ids=prereq,
             )
@@ -101,8 +101,8 @@ def pinpoint_segments_from_live_signals(
     以 5 秒分辨率精准锚定疑难发生位置（并自动向前回溯 6 秒留出讲解引入句），彻底消除生硬的固定网格跳跃。
     """
     short_title = clean_course_title(video_title)
-    max_sig_t = max(
-        [duration_sec, 120.0]
+    max_sig_t = duration_sec if duration_sec > 0 else max(
+        [120.0]
         + [e.video_time for e in events]
         + [p.video_time for p in cv_points]
     )
@@ -111,11 +111,15 @@ def pinpoint_segments_from_live_signals(
     scores = np.zeros(n_bins, dtype=np.float32)
 
     for pt in cv_points:
+        if pt.video_time > max_sig_t:
+            continue
         if not pt.is_away and pt.s_cv_calibrated >= 0.15:
             b = min(n_bins - 1, max(0, int(pt.video_time // bin_sec)))
             scores[b] = max(scores[b], float(pt.s_cv_calibrated))
 
     for ev in events:
+        if ev.video_time > max_sig_t:
+            continue
         if ev.event_type == "rewind" and 5.0 <= abs(ev.delta_sec) <= 45.0:
             target_t = max(0.0, ev.video_time - abs(ev.delta_sec))
             b = min(n_bins - 1, max(0, int(target_t // bin_sec)))
@@ -147,10 +151,10 @@ def pinpoint_segments_from_live_signals(
         peak_t = b_idx * bin_sec
         # 向前回溯 6 秒，保证跳回后能完整听到困惑发生前的那句关键概念引入
         win_start = round(max(0.0, peak_t - 6.0), 2)
-        win_end = round(min(max_sig_t, win_start + 38.0), 2)
+        win_end = min(max_sig_t, win_start + 38.0)
         if pinpointed and win_start < pinpointed[-1].end_sec:
             win_start = pinpointed[-1].end_sec
-            win_end = round(min(max_sig_t, win_start + 32.0), 2)
+            win_end = min(max_sig_t, win_start + 32.0)
         if win_end <= win_start + 3.0:
             continue
         pinpointed.append(
@@ -172,18 +176,20 @@ def pinpoint_segments_from_live_signals(
                 pinpointed.append(bseg)
                 break
         if len(pinpointed) == 1:
-            alt_start = 0.0 if p0.start_sec > 45.0 else min(max_sig_t - 15.0, p0.end_sec + 10.0)
+            alt_start = 0.0 if p0.start_sec > 45.0 else p0.end_sec + 10.0
+            if max_sig_t - alt_start < 5.0:
+                return pinpointed
             pinpointed.append(
                 KnowledgeSegment(
                     id="auto_context_02",
                     title=f"{short_title} · 关联上下文",
                     start_sec=round(max(0.0, alt_start), 2),
-                    end_sec=round(max(alt_start + 20.0, min(max_sig_t, alt_start + 45.0)), 2),
+                    end_sec=min(max_sig_t, alt_start + 45.0),
                     prior_difficulty=0.52,
                     prereq_ids=[],
                 )
             )
-    return sorted(pinpointed, key=lambda s: s.start_sec)
+    return sorted(pinpointed or base_segments, key=lambda s: s.start_sec)
 
 
 def load_mock_course() -> List[KnowledgeSegment]:
@@ -333,8 +339,8 @@ class VideoSegmenter:
     ) -> List[KnowledgeSegment]:
         if video_url in self._cache and self._cache[video_url]:
             cached = self._cache[video_url]
-            # 若原先因视频刚加载尚未拿到时长而缓存了短分段，拿到真实长视频时长后自动扩容
-            if duration_sec and duration_sec > max((s.end_sec for s in cached), default=0.0) + 90.0:
+            # 播放器拿到真实时长后，重新划分之前按估算时长生成的片段。
+            if duration_sec and duration_sec > 0 and duration_sec != cached[-1].end_sec:
                 if all(s.id.startswith("auto_") for s in cached):
                     segs = build_adaptive_course_segments(video_title, duration_sec)
                     self.cache_segments(video_url, segs)
@@ -407,11 +413,12 @@ class VideoSegmenter:
 
         # 确定总时长
         total_dur = duration_sec or 0.0
-        if cues:
-            total_dur = max(total_dur, cues[-1].end_sec)
-        if detected_slides:
-            total_dur = max(total_dur, detected_slides[-1].video_time + 90.0)
-        total_dur = max(total_dur, 120.0)
+        if total_dur <= 0:
+            total_dur = max(
+                120.0,
+                max((c.end_sec for c in cues), default=0.0),
+                max((s.video_time + 90.0 for s in detected_slides), default=0.0),
+            )
 
         cut_points: List[float] = [cues[0].start_sec if cues else 0.0]
 
@@ -479,7 +486,7 @@ class VideoSegmenter:
                     id=seg_id,
                     title=title,
                     start_sec=round(cal_start, 2),
-                    end_sec=round(max(cal_start + 5.0, raw_end), 2),
+                    end_sec=min(total_dur, max(cal_start + 5.0, raw_end)),
                     prior_difficulty=prior_diff,
                     prereq_ids=prereqs[-1:],
                 )

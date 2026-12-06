@@ -498,3 +498,34 @@ def test_popup_unmounted_fallback_with_tab_title_never_shows_cv_mock():
 
 
 
+
+def test_real_duration_replaces_estimated_segments():
+    segmenter = VideoSegmenter()
+    url = "https://course.test/short"
+    segmenter.get_or_default(url, "Lecture")
+    segments = segmenter.get_or_default(url, "Lecture", 17.25)
+    assert segments[-1].end_sec == 17.25
+
+
+def test_short_video_peak_stays_inside_media():
+    from backend.segmenter.video_segmenter import pinpoint_segments_from_live_signals
+
+    event = BehaviorEvent(session_id="short", video_url="lecture", event_type="pause",
+                          video_time=12, duration_sec=5)
+    segments = pinpoint_segments_from_live_signals("Lecture", 17.25, [event], [], [])
+    assert segments
+    assert all(0 <= s.start_sec < s.end_sec <= 17.25 for s in segments)
+
+
+def test_recommend_near_end_uses_reported_duration():
+    response = client.post("/api/recommend", json={
+        "session_id": "short-captions", "video_title": "Lecture",
+        "video_url": "https://course.test/captions", "duration_sec": 17.25,
+        "current_video_time": 17, "subtitles": [
+            {"start_sec": 0, "end_sec": 6, "text": "First"},
+            {"start_sec": 6, "end_sec": 17, "text": "Second"},
+        ],
+    })
+    assert response.status_code == 200
+    segments = response.json()["recommendations"]
+    assert segments and max(s["end_sec"] for s in segments) == 17.25

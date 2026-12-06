@@ -19,38 +19,38 @@
 
 ---
 
-## 2. 在 PyCharm 中一键训练与运行
+## 2. 快速启动与训练配置
 
-用 PyCharm 打开 `C:\Users\13172\PycharmProjects\video-confusion-review`，右上角运行配置下拉框已预置 **7 个一键启动项**：
+### 日常省内存一键启动（无需打开 PyCharm）
+直接双击项目根目录下的 **`一键启动后端服务_省内存版.bat`**，即可在极低内存占用下启动本地 `http://127.0.0.1:8765` 服务（后台自动预热 MediaPipe 与 `42M` CUDA 推理算子），配合 Chrome 插件跨站观看 B 站、超星学习通、中国大学 MOOC 等任意 HTML5 网课。
 
-1. **5. 训练42M模型-GPU快速验证 (`--smoke-test`)**：免等待数据下载，直接调用本机 **RTX 4080 GPU (FP16)** 跑通 42M 教师网训练 + 学生网知识蒸馏 + 导出曲线/混淆矩阵/7部位权重图并生成 `backend/checkpoints/best_teacher_42m.pt`！
-2. **7. 预处理DAiSEE视频特征缓存**：将官方 DAiSEE 视频集一次性提取为紧凑去反光应变张量 `.pt` 缓存；
-3. **6. 训练42M模型-正式DAiSEE数据集**：在真实 DAiSEE 数据集上执行完整 35 轮混合精度端到端训练；
-4. **1. 启动后端服务 (FastAPI)**：自动检测并加载 `best_teacher_42m.pt`（GPU 30FPS 实时推理），监听 `http://127.0.0.1:8765`；
-5. **2. 端侧CV实时演示 (`--demo`)**：打开本地摄像头 HUD 面板，实时查看 `42M-Teacher(CUDA)`、去反光率、抿嘴/定格/托腮、视线回扫、瞳孔残差与 `S_cv`；
-6. **3. 运行单元测试 (`pytest`)** & **4. 运行消融实验 (`ablation_eval`)**。
+### PyCharm 一键运行与训练项（已排除 `data/` 大目录索引防卡顿）
+用 PyCharm 打开项目，右上角运行配置下拉框预置了完整启动项：
+
+1. **1. 启动后端服务 (FastAPI)**：后台常驻预热 `best_teacher_42m.pt`（GPU 30FPS 实时推理），监听 `http://127.0.0.1:8765`（内置演练场 `http://127.0.0.1:8765/player`）；
+2. **2. 端侧CV实时演示 (`--demo`)**：打开本地摄像头 HUD 面板，实时查看 `42M-Teacher(CUDA)`、去反光率、抿嘴/定格/托腮、视线回扫、瞳孔残差与 `S_cv`；
+3. **3. 运行单元测试 (`pytest`)** & **4. 运行消融实验 (`ablation_eval`)**；
+4. **5. 训练42M模型-GPU快速验证 (`--smoke-test`)**：免等待数据下载，直接验证 RTX 4080 混合精度训练与师生蒸馏全链路；
+5. **6. 训练42M模型-正式DAiSEE数据集** / **7. 快速拉取真实DAiSEE精选集并训练**；
+6. **8. 一键下载全量DAiSEE并全自动训练 (9068段·挂机版)**：内置 **32 线程 HTTP Range 分片并发下载器**（支持断点续传与目录联接秒级挂载），免登录拉取全量 9,068 段真人视频并自动完成 10 进程特征预提取、四态均衡采样训练与学生网蒸馏。
 
 ---
 
-## 3. 正式 DAiSEE 数据集放置与训练步骤
+## 3. 跨站浏览器插件特性 (`extension/`)
 
-1. 下载公开数据集 **DAiSEE** 解压至项目下 `data/DAiSEE/`，目录结构如下：
-   ```text
-   video-confusion-review/data/DAiSEE/
-   ├── DataSet/
-   │   ├── Train/
-   │   ├── Validation/
-   │   └── Test/
-   └── Labels/
-       ├── TrainLabels.csv
-       ├── ValidationLabels.csv
-       └── TestLabels.csv
-   ```
-2. （推荐提速）运行一次性张量预提取（支持断点续跑）：
+- **全平台与多层 `iframe` 穿透 (`all_frames: true`)**：兼容 B 站、YouTube、超星学习通、中国大学 MOOC 等顶层或嵌套 `<iframe>` 播放器，点开插件弹窗支持**免刷新自动热注入 (`chrome.scripting`)** 并无缝绑定实时视觉流；
+- **真实课程自适应分段与 5s 峰值锚定**：自动提取页面真实课程标题、分 P 标题、简介时间戳章节与实时 CC 字幕；对无字幕课程按真实微表情/回拖/暂停峰值锚定疑难区间（自动向前回溯 6 秒引入句），并严格对齐真实媒体总时长边界（兼容短视频与长录播）。
+
+---
+
+## 4. 命令行手动拉取 DAiSEE 与训练步骤
+
+1. 免登录高速拉取全量 DAiSEE 并自动提取特征与训练：
    ```powershell
-   .\.venv\Scripts\python.exe backend\training\preprocess_daisee.py --daisee-root data\DAiSEE --out-dir data\daisee_cache --seq-len 16
+   .\.venv\Scripts\python.exe backend\training\download_daisee.py --mode full --auto-train --epochs 25
    ```
-3. 启动 RTX 4080 混合精度训练与师生蒸馏（训练完成后权重自动保存在 `backend/checkpoints/`，图表保存在 `backend/checkpoints/plots/`）：
+2. 或单独运行多进程特征预提取与 GPU 训练：
    ```powershell
-   .\.venv\Scripts\python.exe backend\training\train_confusion.py --daisee-root data\DAiSEE --cache-dir data\daisee_cache --epochs 35 --batch-size 12 --pretrained
+   .\.venv\Scripts\python.exe backend\training\preprocess_daisee.py --daisee-root data\DAiSEE --out-dir data\daisee_cache --seq-len 12
+   .\.venv\Scripts\python.exe backend\training\train_confusion.py --daisee-root data\DAiSEE --cache-dir data\daisee_cache --epochs 25 --batch-size 16 --pretrained
    ```
