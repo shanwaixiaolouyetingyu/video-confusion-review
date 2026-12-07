@@ -216,9 +216,17 @@
         <div id="calib-bar" class="progress-fill"></div>
       </div>
 
+      <div class="row" style="font-size: 11.5px; margin-top: 9px;">
+        <span style="color: #cbd5e1;">实时困惑强度</span>
+        <span id="scv-state" style="color: #34d399; font-weight: 600;">专注平稳</span>
+      </div>
+      <div class="progress-track">
+        <div id="scv-bar" class="progress-fill" style="width: 0%; transition: width 0.16s linear, background 0.2s;"></div>
+      </div>
+
       <div class="metrics-grid">
         <div class="metric-item">困惑度 S_cv <span id="m-scv" class="metric-val">0.00</span></div>
-        <div class="metric-item">光流 / AU <span id="m-flow-au" class="metric-val">0.0 / 0.0</span></div>
+        <div class="metric-item">光流 / AU <span id="m-flow-au" class="metric-val">0.00 / 0.00</span></div>
         <div class="metric-item">在席状态 <span id="m-away" class="metric-val">--</span></div>
         <div class="metric-item">挂载视频 <span id="m-video" class="metric-val">未检测</span></div>
       </div>

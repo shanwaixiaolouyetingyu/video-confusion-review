@@ -163,9 +163,11 @@ class DeepConfusionRuntime:
         self._img_buf: Deque[np.ndarray] = deque(maxlen=seq_len)
         self._node_buf: Deque[np.ndarray] = deque(maxlen=seq_len)
         self._proto_samples: List[object] = []
+        self._calib_probs: List[float] = []
+        self._neutral_prob_base: float = 0.22
         self._neutral_proto = None
         self._frame_step = 0
-        self._last_prob: float = 0.0
+        self._last_prob: float = 0.12
         self._last_qual: float = 0.9
 
         self._try_load_checkpoint()
@@ -213,9 +215,11 @@ class DeepConfusionRuntime:
         self._img_buf.clear()
         self._node_buf.clear()
         self._proto_samples.clear()
+        self._calib_probs.clear()
+        self._neutral_prob_base = 0.22
         self._neutral_proto = None
         self._frame_step = 0
-        self._last_prob = 0.0
+        self._last_prob = 0.12
 
     def step(
         self,
@@ -244,14 +248,26 @@ class DeepConfusionRuntime:
         with torch.no_grad():
             with torch.amp.autocast(device_type=self._device.type, enabled=(self._device.type == "cuda")):
                 if calibrating:
-                    out = self._model(imgs_t, nodes_t, neutral_prototype=None)
+                    out_raw = self._model(imgs_t, nodes_t, neutral_prototype=None)
                     if len(self._proto_samples) < 40:
-                        self._proto_samples.append(out["clip_feat"].detach())
+                        self._proto_samples.append(out_raw["clip_feat"].detach())
                         self._neutral_proto = torch.stack(self._proto_samples, dim=0).mean(dim=0)
+                    out = self._model(imgs_t, nodes_t, neutral_prototype=self._neutral_proto) if self._neutral_proto is not None else out_raw
                 else:
                     out = self._model(imgs_t, nodes_t, neutral_prototype=self._neutral_proto)
 
-        self._last_prob = float(out["confusion_prob"].item())
+        raw_prob = float(out["confusion_prob"].item())
+        if calibrating:
+            self._calib_probs.append(raw_prob)
+            if len(self._calib_probs) >= 3:
+                self._neutral_prob_base = float(np.median(self._calib_probs))
+            cal_prob = float(np.clip(0.12 + max(0.0, raw_prob - self._neutral_prob_base), 0.05, 0.40))
+        else:
+            # 扣除个人中性期深度网络静态偏置，放大真实微表情引起的相对上升响应
+            delta_p = raw_prob - self._neutral_prob_base
+            cal_prob = float(np.clip(0.12 + (1.45 * delta_p if delta_p >= 0 else 0.55 * delta_p), 0.04, 1.0))
+
+        self._last_prob = cal_prob
         self._last_qual = float(out["vis_quality"].item())
         return self._last_prob, self._last_qual
 
@@ -288,7 +304,8 @@ class WebcamConfusionEngine:
         self._pose_extreme_dur: float = 0.0
         self._no_face_dur: float = 0.0
 
-        self._smooth_buf: Deque[Tuple[float, float]] = deque(maxlen=300)
+        self._smooth_buf: Deque[Tuple[float, float]] = deque(maxlen=120)
+        self._ema_scv: float = 0.10
         self._fps_timestamps: Deque[float] = deque(maxlen=45)
         self._active_slide_boxes: List[SlideBox] = []
 
@@ -336,6 +353,7 @@ class WebcamConfusionEngine:
         self._pose_extreme_dur = 0.0
         self._no_face_dur = 0.0
         self._smooth_buf.clear()
+        self._ema_scv = 0.10
         self._fps_timestamps.clear()
 
     def close(self) -> None:
@@ -389,6 +407,7 @@ class WebcamConfusionEngine:
     def extract_au_features(blendshapes_map: Dict[str, float]) -> Tuple[float, bool]:
         au4 = 0.5 * (blendshapes_map.get("browDownLeft", 0.0) + blendshapes_map.get("browDownRight", 0.0))
         au1 = blendshapes_map.get("browInnerUp", 0.0)
+        au2 = 0.5 * (blendshapes_map.get("browOuterUpLeft", 0.0) + blendshapes_map.get("browOuterUpRight", 0.0))
         au7 = 0.5 * (blendshapes_map.get("eyeSquintLeft", 0.0) + blendshapes_map.get("eyeSquintRight", 0.0))
         mouth_press = 0.5 * (blendshapes_map.get("mouthPressLeft", 0.0) + blendshapes_map.get("mouthPressRight", 0.0))
         mouth_tight = 0.65 * mouth_press + 0.35 * (
@@ -399,7 +418,8 @@ class WebcamConfusionEngine:
         jaw_open = blendshapes_map.get("jawOpen", 0.0)
         suppress_artifact = (blink > 0.52) or (jaw_open > 0.32)
 
-        au_raw = 0.40 * au4 + 0.15 * au1 + 0.23 * au7 + 0.22 * mouth_tight
+        brow_peak = max(au4, 0.88 * au1, 0.78 * au2)
+        au_raw = 0.52 * brow_peak + 0.24 * max(au7, mouth_tight) + 0.24 * (0.5 * au7 + 0.5 * mouth_tight)
         if jaw_open > 0.32:
             au_raw *= 0.35
         return float(au_raw), suppress_artifact
@@ -547,14 +567,14 @@ class WebcamConfusionEngine:
                 posture_boost += 0.06
             posture_boost += 0.08 * cues.forward_lean + 0.12 * cues.hand_on_face + 0.07 * cues.cognitive_freeze
 
-        # 综合多部位物理分数（眉心 + 光流 + 口唇紧抿 + 视线回扫 + 瞳孔正残差 + 托腮/定格）
+        # 综合多部位物理分数：采用『主导微动作峰值 + 多部位协同加成』，避免单部位动眉毛被其他静止部位均值稀释
+        primary_micro = max(au_cal, 0.94 * flow_cal, 0.88 * cues.mouth_press)
         physics_score = float(
             np.clip(
-                0.34 * au_cal
-                + 0.28 * flow_cal
-                + 0.16 * cues.mouth_press
-                + 0.12 * reg_saccade
-                + 0.10 * pupil_res
+                0.56 * primary_micro
+                + 0.24 * (0.5 * au_cal + 0.5 * flow_cal)
+                + 0.12 * cues.mouth_press
+                + 0.08 * max(reg_saccade, pupil_res)
                 + posture_boost,
                 0.0,
                 1.0,
@@ -575,22 +595,29 @@ class WebcamConfusionEngine:
 
         if dl_out is not None:
             dl_prob, dl_qual = dl_out
-            inst_score = float(np.clip(0.68 * dl_prob + 0.32 * physics_score, 0.0, 1.0))
+            # 协同极大融合：既保留 42M 时空网络对长程定格的捕捉，又保证瞬态皱眉/动眉/抿嘴秒级响应不被压平
+            blended_dl_phys = 0.45 * dl_prob + 0.55 * physics_score
+            inst_score = float(np.clip(max(blended_dl_phys, 0.88 * physics_score), 0.0, 1.0))
             vis_conf = round(0.5 * vis_conf + 0.5 * dl_qual, 4)
         else:
             inst_score = physics_score
 
         if is_away:
             s_cv_final = 0.0
+            self._ema_scv = 0.0
         else:
             if not suppress_artifact and not cues.speech_artifact:
                 self._smooth_buf.append((now, inst_score))
-            cutoff = now - self.smooth_window_sec
+                # 非对称快攻慢放滤波 (Fast-Attack / Smooth-Release)：微表情出现时 0.3s 迅速拉升，放松后约 1.8s 平滑回落
+                alpha = 0.38 if inst_score >= self._ema_scv else 0.10
+                self._ema_scv = (1.0 - alpha) * self._ema_scv + alpha * inst_score
+            cutoff = now - min(1.6, self.smooth_window_sec)
             while self._smooth_buf and self._smooth_buf[0][0] < cutoff:
                 self._smooth_buf.popleft()
             if self._smooth_buf:
                 vals = np.array([v for _, v in self._smooth_buf], dtype=np.float32)
-                s_cv_final = float(np.clip(0.60 * float(np.median(vals)) + 0.40 * float(np.mean(vals)), 0.0, 1.0))
+                p75 = float(np.percentile(vals, 75))
+                s_cv_final = float(np.clip(0.62 * self._ema_scv + 0.38 * p75, 0.0, 1.0))
             else:
                 s_cv_final = inst_score
 

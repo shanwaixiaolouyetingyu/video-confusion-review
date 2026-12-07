@@ -3,6 +3,8 @@ const cvToggle = document.getElementById("cv-toggle");
 const calibLabel = document.getElementById("calib-label");
 const calibPct = document.getElementById("calib-pct");
 const calibBar = document.getElementById("calib-bar");
+const scvBar = document.getElementById("scv-bar");
+const scvState = document.getElementById("scv-state");
 const mScv = document.getElementById("m-scv");
 const mFlowAu = document.getElementById("m-flow-au");
 const mAway = document.getElementById("m-away");
@@ -18,6 +20,8 @@ let currentVideoTime = 0;
 let currentDurationSec = null;
 let togglePending = false;
 let triedAutoInject = false;
+let statusInFlight = false;
+let pollTick = 0;
 
 function apiCall(method, path, body) {
   return new Promise((resolve) => {
@@ -95,64 +99,100 @@ async function queryActiveTabPlayer() {
 }
 
 async function refreshStatus() {
-  await queryActiveTabPlayer();
-  const resp = await apiCall("GET", "/api/cv/status");
-  if (!resp.ok) {
-    serviceBadge.textContent = "后端离线";
-    serviceBadge.className = "badge offline";
-    return;
-  }
+  if (statusInFlight) return;
+  statusInFlight = true;
+  try {
+    if (pollTick % 4 === 0) {
+      await queryActiveTabPlayer();
+    }
+    pollTick += 1;
+    const resp = await apiCall("GET", "/api/cv/status");
+    if (!resp.ok) {
+      serviceBadge.textContent = "后端离线";
+      serviceBadge.className = "badge offline";
+      return;
+    }
 
-  serviceBadge.textContent = "本地在线";
-  serviceBadge.className = "badge online";
+    serviceBadge.textContent = "本地在线";
+    serviceBadge.className = "badge online";
 
-  const st = resp.data;
-  if (!togglePending) {
-    cvToggle.checked = Boolean(st.running);
-  }
-  // 若摄像头已在运行，但页面刚完成自动挂载获得了真实课程 sessionId，自动将视觉流无缝绑定到当前课程会话
-  if (st.running && currentSessionId !== "sess_popup_default" && st.session_id !== currentSessionId) {
-    apiCall("POST", "/api/cv/sync", {
-      session_id: currentSessionId,
-      video_time: currentVideoTime,
-      is_playing: true,
-      playback_rate: 1.0
-    });
-  }
+    const st = resp.data;
+    if (!togglePending) {
+      cvToggle.checked = Boolean(st.running);
+    }
+    // 若摄像头已在运行，但页面刚完成自动挂载获得了真实课程 sessionId，自动将视觉流无缝绑定到当前课程会话
+    if (st.running && currentSessionId !== "sess_popup_default" && st.session_id !== currentSessionId) {
+      apiCall("POST", "/api/cv/sync", {
+        session_id: currentSessionId,
+        video_time: currentVideoTime,
+        is_playing: true,
+        playback_rate: 1.0
+      });
+    }
 
-  if (st.error && !st.running) {
-    calibLabel.textContent = st.error.slice(0, 26);
-    calibPct.textContent = "已降级";
-    calibBar.style.width = "0%";
-    mAway.textContent = "仅行为";
-    return;
-  }
+    if (st.error && !st.running) {
+      calibLabel.textContent = st.error.slice(0, 26);
+      calibPct.textContent = "已降级";
+      calibBar.style.width = "0%";
+      if (scvBar) scvBar.style.width = "0%";
+      mAway.textContent = "仅行为";
+      return;
+    }
 
-  if (!st.running) {
-    calibLabel.textContent = "个人中性基线校准 (15s)";
-    calibPct.textContent = "待开启";
-    calibBar.style.width = "0%";
-    mScv.textContent = "0.00";
-    mFlowAu.textContent = "0.0 / 0.0";
-    mAway.textContent = "关闭";
-    return;
-  }
+    if (!st.running) {
+      calibLabel.textContent = "个人中性基线校准 (15s)";
+      calibPct.textContent = "待开启";
+      calibBar.style.width = "0%";
+      if (scvBar) scvBar.style.width = "0%";
+      if (scvState) {
+        scvState.textContent = "未启动";
+        scvState.style.color = "#94a3b8";
+      }
+      mScv.textContent = "0.00";
+      mFlowAu.textContent = "0.00 / 0.00";
+      mAway.textContent = "关闭";
+      return;
+    }
 
-  const prog = Math.round((st.calibration_progress || 0) * 100);
-  calibBar.style.width = `${prog}%`;
-  if (st.calibrating) {
-    calibLabel.textContent = "正在采集 15s 中性基线...";
-    calibPct.textContent = `${prog}%`;
-  } else {
-    calibLabel.textContent = "个人中性基线已锁定";
-    calibPct.textContent = `100% (${(st.fps || 30).toFixed(0)}FPS)`;
-  }
+    const prog = Math.round((st.calibration_progress || 0) * 100);
+    calibBar.style.width = `${prog}%`;
+    if (st.calibrating) {
+      calibLabel.textContent = "正在采集 15s 中性基线...";
+      calibPct.textContent = `${prog}%`;
+    } else {
+      calibLabel.textContent = "个人中性基线已锁定";
+      calibPct.textContent = `100% (${(st.fps || 30).toFixed(0)}FPS)`;
+    }
 
-  if (st.latest_point) {
-    const pt = st.latest_point;
-    mScv.textContent = Number(pt.s_cv_calibrated || 0).toFixed(2);
-    mFlowAu.textContent = `${Number(pt.flow_micro_score || 0).toFixed(1)} / ${Number(pt.au_confusion_score || 0).toFixed(1)}`;
-    mAway.textContent = pt.is_away ? "离席过滤" : "专注在席";
+    if (st.latest_point) {
+      const pt = st.latest_point;
+      const scvVal = Number(pt.s_cv_calibrated || 0);
+      mScv.textContent = scvVal.toFixed(2);
+      mFlowAu.textContent = `${Number(pt.flow_micro_score || 0).toFixed(2)} / ${Number(pt.au_confusion_score || 0).toFixed(2)}`;
+      mAway.textContent = pt.is_away ? "离席过滤" : "专注在席";
+
+      if (scvBar && scvState) {
+        scvBar.style.width = `${Math.min(100, Math.round(scvVal * 100))}%`;
+        if (scvVal >= 0.70) {
+          scvBar.style.background = "#ef4444";
+          scvState.textContent = "高度困惑 (建议回看)";
+          scvState.style.color = "#f87171";
+          mScv.style.color = "#f87171";
+        } else if (scvVal >= 0.45) {
+          scvBar.style.background = "#f59e0b";
+          scvState.textContent = "轻中度困惑";
+          scvState.style.color = "#fbbf24";
+          mScv.style.color = "#fbbf24";
+        } else {
+          scvBar.style.background = "#10b981";
+          scvState.textContent = "专注平稳";
+          scvState.style.color = "#34d399";
+          mScv.style.color = "#f8fafc";
+        }
+      }
+    }
+  } finally {
+    statusInFlight = false;
   }
 }
 
@@ -236,4 +276,4 @@ btnRecommend.addEventListener("click", async () => {
 });
 
 refreshStatus();
-setInterval(refreshStatus, 750);
+setInterval(refreshStatus, 220);
