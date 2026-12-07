@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Video Confusion Review · 学习困惑定位与一键回看",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "description": "跨站 HTML5 网课学习困惑定位系统：融合端侧 30FPS 微表情光流与播放器微行为，课后弹出 Top-2 候选知识点一键精准回看（纯本地内存推理，零图像保存）。",
   "permissions": [
     "activeTab",
