@@ -433,13 +433,14 @@
       card.dataset.segmentId = item.segment_id;
 
       const scorePct = Math.round(Number(item.score || 0) * 100);
+      const pillLabel = recData.mode === "cold_start_prior" ? `先验难度 ${scorePct}%` : `困惑度 ${scorePct}%`;
       card.innerHTML = `
         <div class="vcr-card-top">
           <div class="vcr-card-main">
             <span class="vcr-time-badge">${item.formatted_time}</span>
             <span class="vcr-seg-title">${item.title}</span>
           </div>
-          <span class="vcr-score-pill">困惑度 ${scorePct}%</span>
+          <span class="vcr-score-pill">${pillLabel}</span>
         </div>
         <div class="vcr-reason">${item.reason}</div>
       `;

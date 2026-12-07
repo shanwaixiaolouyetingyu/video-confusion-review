@@ -131,14 +131,14 @@ def pinpoint_segments_from_live_signals(
             b = min(n_bins - 1, max(0, int(ev.video_time // bin_sec)))
             scores[b] += 0.50
 
-    if float(np.max(scores)) < 0.18:
+    if float(np.max(scores)) < 0.40:
         return list(base_segments)
 
-    # 非极大值抑制 (NMS)：挑选间隔至少 40s 的局部困惑峰值点构建精准回看窗口
+    # 非极大值抑制 (NMS)：挑选间隔至少 40s 的真实困惑峰值点 (>=0.40) 构建精准回看窗口
     order = np.argsort(scores)[::-1]
     chosen_bins: List[int] = []
     for b_idx in order:
-        if scores[b_idx] < 0.15:
+        if scores[b_idx] < 0.38:
             break
         if all(abs(int(b_idx) - c) * bin_sec >= 40.0 for c in chosen_bins):
             chosen_bins.append(int(b_idx))

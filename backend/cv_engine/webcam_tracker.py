@@ -118,7 +118,9 @@ class PersonalBaselineCalibrator:
         remaining = max(0.0, self.duration_sec - elapsed)
 
         if elapsed <= self.duration_sec:
-            if valid_neutral_frame:
+            # 跳过物理摄像头冷启动前 1.0s 自动曝光拉升瞬态，防止暗帧污染基线
+            warmup_skip = 1.0 if self.duration_sec >= 5.0 else 0.0
+            if valid_neutral_frame and elapsed >= warmup_skip:
                 self._au_samples.append(au_raw)
                 self._flow_samples.append(flow_raw)
                 if iod > 15.0:
@@ -129,6 +131,9 @@ class PersonalBaselineCalibrator:
         if not self._finalized:
             self._recompute_stats()
             self._finalized = True
+        elif valid_neutral_frame and au_raw <= self.mu_au + 1.8 * self.sigma_au:
+            # 慢速视角基线自适应：消除校准时抬头看右上角弹窗、校准后低头看视频中心造成的静态视角偏移
+            self.mu_au = 0.985 * self.mu_au + 0.015 * au_raw
 
         return False, 1.0, 0.0
 
@@ -169,8 +174,8 @@ class DeepConfusionRuntime:
         self._device = None
         self._img_buf: Deque[np.ndarray] = deque(maxlen=seq_len)
         self._node_buf: Deque[np.ndarray] = deque(maxlen=seq_len)
-        self._proto_samples: List[object] = []
-        self._calib_probs: List[float] = []
+        self._proto_samples: Deque[object] = deque(maxlen=40)
+        self._calib_probs: Deque[float] = deque(maxlen=40)
         self._neutral_prob_base: float = 0.22
         self._neutral_proto = None
         self._frame_step = 0
@@ -256,9 +261,8 @@ class DeepConfusionRuntime:
             with torch.amp.autocast(device_type=self._device.type, enabled=(self._device.type == "cuda")):
                 if calibrating:
                     out_raw = self._model(imgs_t, nodes_t, neutral_prototype=None)
-                    if len(self._proto_samples) < 40:
-                        self._proto_samples.append(out_raw["clip_feat"].detach())
-                        self._neutral_proto = torch.stack(self._proto_samples, dim=0).mean(dim=0)
+                    self._proto_samples.append(out_raw["clip_feat"].detach())
+                    self._neutral_proto = torch.stack(list(self._proto_samples), dim=0).mean(dim=0)
                     out = self._model(imgs_t, nodes_t, neutral_prototype=self._neutral_proto) if self._neutral_proto is not None else out_raw
                 else:
                     out = self._model(imgs_t, nodes_t, neutral_prototype=self._neutral_proto)
@@ -306,6 +310,8 @@ class WebcamConfusionEngine:
         self._dl_runtime = DeepConfusionRuntime(seq_len=12)
 
         self._prev_face_gray_224: Optional[np.ndarray] = None
+        self._smooth_crop_box: Optional[np.ndarray] = None
+        self._prev_yaw_pitch: Optional[Tuple[float, float]] = None
         self._last_mp_ts_ms: int = 0
         self._prev_wall_ts: Optional[float] = None
         self._pose_extreme_dur: float = 0.0
@@ -356,6 +362,8 @@ class WebcamConfusionEngine:
         self._pupil_dec.reset()
         self._dl_runtime.reset()
         self._prev_face_gray_224 = None
+        self._smooth_crop_box = None
+        self._prev_yaw_pitch = None
         self._prev_wall_ts = None
         self._pose_extreme_dur = 0.0
         self._no_face_dur = 0.0
@@ -500,11 +508,21 @@ class WebcamConfusionEngine:
             else {}
         )
 
-        # 1. 去镜片屏幕反光 + CLAHE 增强
-        fx1 = max(0, int(np.min(landmarks_px[:, 0]) - 16))
-        fy1 = max(0, int(np.min(landmarks_px[:, 1]) - 22))
-        fx2 = min(w, int(np.max(landmarks_px[:, 0]) + 16))
-        fy2 = min(h, int(np.max(landmarks_px[:, 1]) + 22))
+        # 1. 去镜片屏幕反光 + CLAHE 增强（对人脸裁剪框做平滑滤波，消除关键点微抖动导致的整脸虚假光流）
+        raw_box = np.array(
+            [
+                max(0.0, float(np.min(landmarks_px[:, 0]) - 16.0)),
+                max(0.0, float(np.min(landmarks_px[:, 1]) - 22.0)),
+                min(float(w), float(np.max(landmarks_px[:, 0]) + 16.0)),
+                min(float(h), float(np.max(landmarks_px[:, 1]) + 22.0)),
+            ],
+            dtype=np.float32,
+        )
+        if self._smooth_crop_box is None:
+            self._smooth_crop_box = raw_box
+        else:
+            self._smooth_crop_box = 0.72 * self._smooth_crop_box + 0.28 * raw_box
+        fx1, fy1, fx2, fy2 = [int(round(v)) for v in self._smooth_crop_box]
         face_crop = (
             cv2.resize(frame_bgr[fy1:fy2, fx1:fx2], (224, 224))
             if (fx2 > fx1 + 24 and fy2 > fy1 + 24)
@@ -518,7 +536,18 @@ class WebcamConfusionEngine:
 
         # 2. 三维头姿 + 3D 虹膜视线屏幕投影 + 屏幕亮度解耦瞳孔残差
         yaw, pitch, roll = self.estimate_head_pose(landmarks_px, w, h)
+        if self._prev_yaw_pitch is None:
+            head_rot_speed = 0.0
+        else:
+            head_rot_speed = math.hypot(yaw - self._prev_yaw_pitch[0], pitch - self._prev_yaw_pitch[1]) / max(0.015, dt)
+        self._prev_yaw_pitch = (yaw, pitch)
+        # 当用户在视频中心与浏览器右上角插件弹窗之间快速转头/抬眼查看数值 (>15°/s) 时，抑制刚体转头产生的伪光流
+        is_glancing_shift = head_rot_speed > 15.0
+        if is_glancing_shift:
+            strain_rgb_224 = (strain_rgb_224.astype(np.float32) * 0.25).astype(np.uint8)
+
         au_raw, suppress_artifact = self.extract_au_features(blendshapes_map, pitch_deg=pitch)
+        suppress_artifact = suppress_artifact or is_glancing_shift
         roi_raw = extract_aligned_brow_eye_roi(frame_bgr, landmarks_px, target_size=(128, 64))
         # 仅在检测到显著镜片高光时才对 128x64 光流 ROI 做反光修补，避免静坐时逐帧 CLAHE 放大摄像头 CMOS 颗粒闪烁
         if roi_raw is not None and glare_clean.glare_ratio > 0.025:
@@ -821,6 +850,13 @@ class WebcamTrackerService:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
             cap.set(cv2.CAP_PROP_FPS, 30)
+
+            # 物理摄像头刚开启时先丢弃前 15 帧自动曝光/白平衡黑屏过渡帧，与 --demo 模式硬件稳态对齐
+            if not video_path:
+                for _ in range(15):
+                    if self._stop_event.is_set():
+                        break
+                    cap.read()
 
             with self._engine_lock:
                 if self._cached_engine is None:

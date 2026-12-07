@@ -311,7 +311,7 @@ class ConfusionRanker:
         elif ablation_mode == "multimodal":
             resolved_mode = "multimodal"
         else:
-            if max_beh < 1e-4 and (not has_cv or max_cv < 0.12):
+            if max_beh < 1e-4 and not has_cv:
                 resolved_mode = "cold_start_prior"
             elif not has_cv:
                 resolved_mode = "behavior_only"

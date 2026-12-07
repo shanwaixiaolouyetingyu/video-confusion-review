@@ -217,15 +217,17 @@ cvToggle.addEventListener("change", async () => {
 function renderPopupRecommendations(recData) {
   recContainer.innerHTML = "";
   const items = (recData && recData.recommendations) || [];
+  const isPriorOnly = recData && recData.mode === "cold_start_prior";
   items.slice(0, 2).forEach((item) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "rec-item";
     const pct = Math.round((item.score || 0) * 100);
+    const badgeTxt = isPriorOnly ? `先验 ${pct}%` : `${pct}%`;
     btn.innerHTML = `
       <div class="rec-top">
         <span><span class="rec-time">${item.formatted_time}</span>${item.title}</span>
-        <span style="color:#fbbf24;font-size:11px;">${pct}%</span>
+        <span style="color:#fbbf24;font-size:11px;">${badgeTxt}</span>
       </div>
       <div class="rec-reason">${item.reason}</div>
     `;
