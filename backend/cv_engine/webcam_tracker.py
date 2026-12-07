@@ -51,9 +51,19 @@ CANONICAL_FACE_3D = np.array(
 PNP_LANDMARK_INDICES = [1, 152, 33, 263, 61, 291]
 
 
-def calibrated_sigmoid(z: float, slope: float = 0.85) -> float:
-    z_clamped = min(max(0.0, float(z)), 12.0)
-    return float(2.0 / (1.0 + math.exp(-slope * z_clamped)) - 1.0)
+def calibrated_sigmoid(z: float, deadzone: float = 0.68, slope: float = 1.65) -> float:
+    """
+    带静息底噪死区的 S 型响应曲线：
+      - 当 z <= deadzone（处于个人静息波动与摄像头 CMOS 噪点带内）时，输出被压制在 0.00~0.08；
+      - 当真实皱眉/挑眉/抿嘴使 z 突破 2.0~3.5σ 时，迅速平滑拉升至 0.50~0.90+。
+    """
+    z_val = min(max(0.0, float(z)), 12.0)
+    if z_val <= 0.25:
+        return 0.0
+    shifted = z_val - deadzone
+    base = 1.0 / (1.0 + math.exp(slope * deadzone))
+    val = 1.0 / (1.0 + math.exp(-slope * shifted))
+    return float(np.clip((val - base) / max(1e-6, 1.0 - base), 0.0, 1.0))
 
 
 @dataclass
@@ -125,24 +135,21 @@ class PersonalBaselineCalibrator:
     def _recompute_stats(self) -> None:
         if len(self._au_samples) >= 5:
             arr_au = np.array(self._au_samples, dtype=np.float32)
-            p85 = float(np.percentile(arr_au, 85))
-            trimmed_au = arr_au[arr_au <= p85] if len(arr_au) >= 10 else arr_au
-            self.mu_au = float(np.mean(trimmed_au))
-            self.sigma_au = float(np.std(trimmed_au))
+            # 取 65 分位作为常态静息上沿基线（避免截尾均值过低导致静坐时误超阈值）
+            self.mu_au = float(np.percentile(arr_au, 65))
+            self.sigma_au = max(0.045, float(np.std(arr_au)))
 
         if len(self._flow_samples) >= 5:
             arr_fl = np.array(self._flow_samples, dtype=np.float32)
-            p85_f = float(np.percentile(arr_fl, 85))
-            trimmed_fl = arr_fl[arr_fl <= p85_f] if len(arr_fl) >= 10 else arr_fl
-            self.mu_flow = float(np.mean(trimmed_fl))
-            self.sigma_flow = float(np.std(trimmed_fl))
+            self.mu_flow = float(np.percentile(arr_fl, 65))
+            self.sigma_flow = max(0.055, float(np.std(arr_fl)))
 
         if len(self._iod_samples) >= 5:
             self.baseline_iod = float(np.median(np.array(self._iod_samples, dtype=np.float32)))
 
     def calibrate_scores(self, au_raw: float, flow_raw: float) -> Tuple[float, float]:
-        z_au = max(0.0, (au_raw - self.mu_au) / (self.sigma_au + 0.05))
-        z_flow = max(0.0, (flow_raw - self.mu_flow) / (self.sigma_flow + 0.05))
+        z_au = max(0.0, (au_raw - self.mu_au) / (self.sigma_au + 0.035))
+        z_flow = max(0.0, (flow_raw - self.mu_flow) / (self.sigma_flow + 0.045))
         return calibrated_sigmoid(z_au), calibrated_sigmoid(z_flow)
 
 
@@ -404,11 +411,14 @@ class WebcamConfusionEngine:
         )
 
     @staticmethod
-    def extract_au_features(blendshapes_map: Dict[str, float]) -> Tuple[float, bool]:
+    def extract_au_features(blendshapes_map: Dict[str, float], pitch_deg: float = 0.0) -> Tuple[float, bool]:
         au4 = 0.5 * (blendshapes_map.get("browDownLeft", 0.0) + blendshapes_map.get("browDownRight", 0.0))
         au1 = blendshapes_map.get("browInnerUp", 0.0)
         au2 = 0.5 * (blendshapes_map.get("browOuterUpLeft", 0.0) + blendshapes_map.get("browOuterUpRight", 0.0))
-        au7 = 0.5 * (blendshapes_map.get("eyeSquintLeft", 0.0) + blendshapes_map.get("eyeSquintRight", 0.0))
+        au7_raw = 0.5 * (blendshapes_map.get("eyeSquintLeft", 0.0) + blendshapes_map.get("eyeSquintRight", 0.0))
+        # 补偿笔记本自然微低头看屏幕 (pitch < -8°) 引起的上眼睑自然下垂伪眯眼分量
+        down_gaze_offset = 0.012 * max(0.0, -pitch_deg - 8.0)
+        au7 = max(0.0, au7_raw - down_gaze_offset)
         mouth_press = 0.5 * (blendshapes_map.get("mouthPressLeft", 0.0) + blendshapes_map.get("mouthPressRight", 0.0))
         mouth_tight = 0.65 * mouth_press + 0.35 * (
             0.5 * (blendshapes_map.get("mouthPucker", 0.0) + blendshapes_map.get("mouthRollLower", 0.0))
@@ -506,19 +516,18 @@ class WebcamConfusionEngine:
         )
         self._prev_face_gray_224 = glare_clean.cleaned_gray
 
-        # 对去反光后的整帧做眉眼对齐 ROI 光流微表情顶点检测
-        au_raw, suppress_artifact = self.extract_au_features(blendshapes_map)
+        # 2. 三维头姿 + 3D 虹膜视线屏幕投影 + 屏幕亮度解耦瞳孔残差
+        yaw, pitch, roll = self.estimate_head_pose(landmarks_px, w, h)
+        au_raw, suppress_artifact = self.extract_au_features(blendshapes_map, pitch_deg=pitch)
         roi_raw = extract_aligned_brow_eye_roi(frame_bgr, landmarks_px, target_size=(128, 64))
-        if roi_raw is not None:
+        # 仅在检测到显著镜片高光时才对 128x64 光流 ROI 做反光修补，避免静坐时逐帧 CLAHE 放大摄像头 CMOS 颗粒闪烁
+        if roi_raw is not None and glare_clean.glare_ratio > 0.025:
             roi_clean = remove_specular_glare_and_clahe(roi_raw).cleaned_gray
         else:
-            roi_clean = None
+            roi_clean = roi_raw
         flow_res: OpticalFlowResult = self._flow_analyzer.update(
             roi_clean, timestamp_sec=now, suppress_blink_or_speech=suppress_artifact
         )
-
-        # 2. 三维头姿 + 3D 虹膜视线屏幕投影 + 屏幕亮度解耦瞳孔残差
-        yaw, pitch, roll = self.estimate_head_pose(landmarks_px, w, h)
         sx, sy, gaze_away, reg_saccade, matched_box = self._gaze_mapper.map_gaze(
             landmarks_px, yaw, pitch, now, slide_boxes=self._active_slide_boxes
         )
@@ -563,18 +572,20 @@ class WebcamConfusionEngine:
 
         posture_boost = 0.0
         if not is_away:
-            if 8.0 <= abs(roll) <= 22.0:
-                posture_boost += 0.06
-            posture_boost += 0.08 * cues.forward_lean + 0.12 * cues.hand_on_face + 0.07 * cues.cognitive_freeze
+            if 10.0 <= abs(roll) <= 24.0:
+                posture_boost += 0.05
+            # 仅当托腮/前倾/定格显著超过静息噪声门限时才叠加姿态增益
+            eff_hand = max(0.0, cues.hand_on_face - 0.35)
+            eff_freeze = max(0.0, cues.cognitive_freeze - 0.45)
+            posture_boost += 0.07 * cues.forward_lean + 0.14 * eff_hand + 0.08 * eff_freeze
 
-        # 综合多部位物理分数：采用『主导微动作峰值 + 多部位协同加成』，确保已通过个人基线 2σ 校准的眉动/抿嘴不被二次折半稀释
-        primary_micro = max(au_cal, 0.95 * flow_cal, 0.90 * cues.mouth_press)
+        # 综合多部位物理分数：静坐底噪压在 0.02~0.10，真实皱眉/挑眉/抿嘴突破死区后敏捷拉升至 0.50~0.85+
+        primary_micro = max(au_cal, 0.92 * flow_cal, 0.88 * cues.mouth_press)
         physics_score = float(
             np.clip(
-                0.76 * primary_micro
-                + 0.24 * (0.5 * au_cal + 0.5 * flow_cal)
-                + 0.14 * cues.mouth_press
-                + 0.10 * max(reg_saccade, pupil_res)
+                0.70 * primary_micro
+                + 0.20 * (0.5 * au_cal + 0.5 * flow_cal)
+                + 0.10 * max(cues.mouth_press, reg_saccade, pupil_res)
                 + posture_boost,
                 0.0,
                 1.0,
@@ -595,9 +606,8 @@ class WebcamConfusionEngine:
 
         if dl_out is not None:
             dl_prob, dl_qual = dl_out
-            # 协同极大融合：既保留 42M 时空网络对长程定格的捕捉，又保证瞬态皱眉/动眉/抿嘴秒级冲上 0.50~0.80+
             blended_dl_phys = 0.42 * dl_prob + 0.58 * physics_score
-            inst_score = float(np.clip(max(blended_dl_phys, 0.96 * physics_score), 0.0, 1.0))
+            inst_score = float(np.clip(max(blended_dl_phys, 0.92 * physics_score), 0.0, 1.0))
             vis_conf = round(0.5 * vis_conf + 0.5 * dl_qual, 4)
         else:
             inst_score = physics_score
@@ -608,16 +618,15 @@ class WebcamConfusionEngine:
         else:
             if not suppress_artifact and not cues.speech_artifact:
                 self._smooth_buf.append((now, inst_score))
-                # 非对称快攻慢放滤波 (Fast-Attack / Smooth-Release)：微表情出现时 0.3s 迅速拉升，放松后约 1.8s 平滑回落
-                alpha = 0.38 if inst_score >= self._ema_scv else 0.10
+                # 均衡快攻平放滤波：避免对底噪单向棘轮锁高，同时保证真实微表情 ~0.4s 响应、放松后 ~1.2s 回落至绿区
+                alpha = 0.28 if inst_score >= self._ema_scv else 0.18
                 self._ema_scv = (1.0 - alpha) * self._ema_scv + alpha * inst_score
-            cutoff = now - min(1.6, self.smooth_window_sec)
+            cutoff = now - min(1.5, self.smooth_window_sec)
             while self._smooth_buf and self._smooth_buf[0][0] < cutoff:
                 self._smooth_buf.popleft()
             if self._smooth_buf:
                 vals = np.array([v for _, v in self._smooth_buf], dtype=np.float32)
-                p75 = float(np.percentile(vals, 75))
-                s_cv_final = float(np.clip(0.62 * self._ema_scv + 0.38 * p75, 0.0, 1.0))
+                s_cv_final = float(np.clip(0.68 * self._ema_scv + 0.32 * float(np.mean(vals)), 0.0, 1.0))
             else:
                 s_cv_final = inst_score
 

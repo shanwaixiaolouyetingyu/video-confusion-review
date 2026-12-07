@@ -260,11 +260,13 @@ class FarnebackMicroFlowAnalyzer:
             if energy < offset_thresh or pulse_dur > self.max_pulse_sec:
                 self._in_pulse = False
 
-        # 脉冲余晖指数衰减（方便 5 秒滑窗捕获瞬态微表情能量）
-        self._recent_pulse_boost *= 0.88
+        # 脉冲余晖指数衰减（方便滑窗捕获瞬态微表情能量）
+        self._recent_pulse_boost *= 0.84
         self._energy_history.append((timestamp_sec, energy))
 
-        raw_score = float(np.clip(0.55 * energy + self._recent_pulse_boost, 0.0, 2.5))
+        # 扣除当前摄像头实时 CMOS 底噪中位数 base_med，避免室内暗光噪点在静坐时产生虚高常驻光流分
+        net_energy = max(0.0, energy - 1.08 * base_med - 0.025)
+        raw_score = float(np.clip(1.15 * net_energy + self._recent_pulse_boost, 0.0, 2.5))
         return OpticalFlowResult(
             raw_score=raw_score,
             mag_mean=mag_mean,

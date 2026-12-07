@@ -152,6 +152,8 @@ class GazeScreenMapper:
     def reset(self) -> None:
         self._proj_mat: Optional[np.ndarray] = None  # (2, 5) 线性/单应回归矩阵
         self._gaze_trace: Deque[Tuple[float, float, float]] = deque(maxlen=60)  # (ts, sx, sy)
+        self._ema_sx: Optional[float] = None
+        self._ema_sy: Optional[float] = None
         self._out_screen_dur: float = 0.0
         self._prev_ts: Optional[float] = None
 
@@ -218,21 +220,28 @@ class GazeScreenMapper:
             self._out_screen_dur = max(0.0, self._out_screen_dur - 2.0 * dt)
         out_of_screen_away = self._out_screen_dur > 3.0
 
-        sx_clamped = float(np.clip(sx, 0.0, 1.0))
-        sy_clamped = float(np.clip(sy, 0.0, 1.0))
+        sx_raw = float(np.clip(sx, 0.0, 1.0))
+        sy_raw = float(np.clip(sy, 0.0, 1.0))
+        if self._ema_sx is None or self._ema_sy is None:
+            self._ema_sx, self._ema_sy = sx_raw, sy_raw
+        else:
+            self._ema_sx = 0.65 * self._ema_sx + 0.35 * sx_raw
+            self._ema_sy = 0.65 * self._ema_sy + 0.35 * sy_raw
+        sx_clamped = float(self._ema_sx)
+        sy_clamped = float(self._ema_sy)
         self._gaze_trace.append((wall_ts, sx_clamped, sy_clamped))
         while self._gaze_trace and (wall_ts - self._gaze_trace[0][0]) > 4.0:
             self._gaze_trace.popleft()
 
-        # 计算公式行反复回扫率 (Regressive Saccades): 垂直偏移很小(|Δy|<0.08)但水平方向频繁反向回跳(Δx < -0.04)
+        # 计算公式行反复回扫率 (Regressive Saccades): 滤除关键点微抖动后检测显著水平回跳 (Δx < -0.075)
         regressions = 0
         pts = list(self._gaze_trace)
-        for i in range(2, len(pts)):
-            dx = pts[i][1] - pts[i - 2][1]
-            dy = abs(pts[i][2] - pts[i - 2][2])
-            if dx < -0.045 and dy < 0.08:
+        for i in range(3, len(pts)):
+            dx = pts[i][1] - pts[i - 3][1]
+            dy = abs(pts[i][2] - pts[i - 3][2])
+            if dx < -0.075 and dy < 0.065:
                 regressions += 1
-        reg_rate = float(np.clip(regressions / max(4.0, len(pts) * 0.22), 0.0, 1.0))
+        reg_rate = float(np.clip(regressions / max(5.0, len(pts) * 0.25), 0.0, 1.0))
 
         # 匹配当前视线命中的课件语义框 (公式/代码/图表)
         matched_box: Optional[SlideBox] = None
