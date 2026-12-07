@@ -5,6 +5,7 @@
       <excludeFolder url="file://$MODULE_DIR$/.venv" />
       <excludeFolder url="file://$MODULE_DIR$/backend/models" />
       <excludeFolder url="file://$MODULE_DIR$/backend/checkpoints" />
+      <excludeFolder url="file://$MODULE_DIR$/confusion_tutor/assets" />
       <excludeFolder url="file://$MODULE_DIR$/data" />
       <excludeFolder url="file://$MODULE_DIR$/.pytest_cache" />
     </content>

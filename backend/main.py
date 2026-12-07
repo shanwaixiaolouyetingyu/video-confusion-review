@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import json
+import mimetypes
 import sys
 import threading
+import urllib.error
+import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,8 +15,12 @@ from typing import Dict, List, Optional, Union
 
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 import uvicorn
+
+mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("application/javascript", ".mjs")
 
 # 支持在 PyCharm 中直接运行 backend/main.py
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +36,7 @@ from backend.schemas import (
     CVStatusResponse,
     CVStopRequest,
     CVSyncRequest,
+    ChatProxyRequest,
     EventsBatchRequest,
     KnowledgeSegment,
     RecommendRequest,
@@ -253,6 +262,80 @@ def get_model_info() -> dict:
             "w_prior": round(float(ranker.personal_adapter.weights[3]), 4),
         },
     }
+
+
+TUTOR_DIR = PROJECT_ROOT / "confusion_tutor"
+TUTOR_ASSETS_DIR = TUTOR_DIR / "assets"
+if TUTOR_ASSETS_DIR.exists():
+    app.mount("/assets", StaticFiles(directory=TUTOR_ASSETS_DIR), name="tutor_assets_root")
+    app.mount("/tutor/assets", StaticFiles(directory=TUTOR_ASSETS_DIR), name="tutor_assets_nested")
+
+
+@app.get("/")
+@app.get("/tutor")
+def serve_confusion_tutor() -> FileResponse:
+    """提供『困惑解答 · 学习视频智能助教』一体化工作台（支持表情检测自动暂停 + 截帧 AI 讲解 + 追问）。"""
+    return FileResponse(
+        TUTOR_DIR / "index.html",
+        media_type="text/html",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/chat")
+def proxy_ai_tutor_chat(payload: ChatProxyRequest) -> JSONResponse:
+    """多模态视觉/文本大模型本地 CORS 安全代理（兼容豆包火山方舟 / OpenAI / 自定义接口）。"""
+    def _trim(txt: str, limit: int = 600) -> str:
+        cleaned = (txt or "").replace("\n", " ")
+        return cleaned[:limit] + ("…" if len(cleaned) > limit else "")
+
+    base = (payload.baseUrl or "").strip().rstrip("/")
+    key = (payload.apiKey or "").strip()
+    model = (payload.model or "").strip()
+    messages = payload.messages or []
+
+    if not base or not model:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "请先填写接口地址和模型 ID"})
+    if not key:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "请先填写 API Key"})
+
+    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    body: dict = {"model": model, "messages": messages, "stream": False}
+    if payload.thinkingDisabled:
+        body["thinking"] = {"type": "disabled"}
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=150) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        err_raw = exc.read().decode("utf-8", "replace")
+        return JSONResponse(status_code=502, content={"ok": False, "error": f"接口返回 {exc.code}：{_trim(err_raw)}"})
+    except urllib.error.URLError as exc:
+        return JSONResponse(status_code=502, content={"ok": False, "error": f"连接接口失败：{exc.reason}（检查网络或接口地址）"})
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={"ok": False, "error": f"调用失败：{exc}"})
+
+    try:
+        obj = json.loads(raw)
+        content = obj["choices"][0]["message"]["content"]
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        if not content:
+            raise ValueError("空回复")
+    except Exception:
+        return JSONResponse(status_code=502, content={"ok": False, "error": f"回复解析失败：{_trim(raw)}"})
+
+    return JSONResponse(status_code=200, content={"ok": True, "content": content, "model": model})
 
 
 @app.get("/player")

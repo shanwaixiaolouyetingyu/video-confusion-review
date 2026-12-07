@@ -529,3 +529,30 @@ def test_recommend_near_end_uses_reported_duration():
     assert response.status_code == 200
     segments = response.json()["recommendations"]
     assert segments and max(s["end_sec"] for s in segments) == 17.25
+
+
+def test_confusion_tutor_workbench_and_wasm_assets_served():
+    """验证统一后端已完整挂载『困惑解答 · 智能视频助教』工作台 (/tutor) 及其离线 MediaPipe WASM 资源。"""
+    r_html = client.get("/tutor")
+    assert r_html.status_code == 200
+    assert "Confusion Tutor" in r_html.text
+    assert "生成课后 Top-2 回看建议" in r_html.text
+
+    r_mjs = client.get("/assets/vision/vision_bundle.mjs")
+    assert r_mjs.status_code == 200
+    assert len(r_mjs.content) > 50_000
+
+
+def test_ai_tutor_chat_proxy_validation():
+    """验证 /api/chat 多模态大模型代理的参数校验与安全返回格式。"""
+    r_missing_model = client.post("/api/chat", json={"baseUrl": "", "apiKey": "", "model": ""})
+    assert r_missing_model.status_code == 400
+    assert r_missing_model.json()["ok"] is False
+
+    r_missing_key = client.post(
+        "/api/chat",
+        json={"baseUrl": "https://ark.cn-beijing.volces.com/api/v3", "apiKey": "", "model": "doubao-seed-2-1-pro-260915"},
+    )
+    assert r_missing_key.status_code == 400
+    assert "API Key" in r_missing_key.json()["error"]
+

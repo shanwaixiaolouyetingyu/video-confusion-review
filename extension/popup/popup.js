@@ -10,6 +10,7 @@ const mFlowAu = document.getElementById("m-flow-au");
 const mAway = document.getElementById("m-away");
 const mVideo = document.getElementById("m-video");
 const btnRecommend = document.getElementById("btn-recommend");
+const btnOpenTutor = document.getElementById("btn-open-tutor");
 const recContainer = document.getElementById("rec-container");
 
 let activeTabId = null;
@@ -276,6 +277,12 @@ btnRecommend.addEventListener("click", async () => {
     }
   }
 });
+
+if (btnOpenTutor) {
+  btnOpenTutor.addEventListener("click", () => {
+    chrome.tabs.create({ url: "http://127.0.0.1:8765/tutor" });
+  });
+}
 
 refreshStatus();
 setInterval(refreshStatus, 220);

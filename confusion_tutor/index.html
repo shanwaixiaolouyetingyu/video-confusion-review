@@ -1,0 +1,1324 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233ad9ac'/%3E%3Ctext x='16' y='22' font-size='17' text-anchor='middle' fill='%2304121a'%3E%E5%9B%B0%3C/text%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>困惑解答 · 学习视频智能助教</title>
+<style>
+:root{
+  --bg:#070c16;
+  --bg2:#0b1220;
+  --card:#111a2b;
+  --card-hi:#16223a;
+  --line:rgba(255,255,255,.09);
+  --txt:#e9eff9;
+  --mut:#8497b5;
+  --dim:#5d6f8d;
+  --acc:#3ad9ac;
+  --acc-soft:rgba(58,217,172,.14);
+  --blue:#6f97ff;
+  --warn:#ffbf4d;
+  --red:#ff6b81;
+  --r:16px;
+  --shadow:0 20px 50px rgba(0,0,0,.45);
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;padding:0}
+body{
+  font-family:var(--font);
+  background:
+    radial-gradient(1100px 620px at 12% -10%, rgba(58,217,172,.16), transparent 60%),
+    radial-gradient(900px 560px at 92% 0%, rgba(111,151,255,.14), transparent 62%),
+    linear-gradient(180deg,#070c16 0%,#080e1a 60%,#060a12 100%);
+  color:var(--txt);
+  min-height:100vh;
+  -webkit-font-smoothing:antialiased;
+}
+button,input,select{font-family:inherit}
+/* ===== 顶栏 ===== */
+.topbar{
+  position:sticky;top:0;z-index:30;
+  display:flex;align-items:center;justify-content:space-between;gap:18px;
+  padding:14px 26px;
+  background:rgba(7,12,22,.72);
+  backdrop-filter:blur(18px) saturate(140%);
+  border-bottom:1px solid var(--line);
+}
+.brand{display:flex;align-items:center;gap:13px;min-width:0}
+.logo{
+  width:42px;height:42px;flex:none;border-radius:13px;
+  display:grid;place-items:center;
+  font-size:19px;font-weight:800;letter-spacing:-1px;
+  background:linear-gradient(145deg,#3ad9ac,#4f8bff);
+  color:#04121a;
+  box-shadow:0 8px 22px rgba(58,217,172,.35);
+}
+.brand h1{margin:0;font-size:17px;font-weight:700;letter-spacing:.2px;display:flex;align-items:center;gap:8px}
+.brand h1 span{font-size:11px;font-weight:600;color:var(--dim);letter-spacing:1.2px;text-transform:uppercase}
+.brand p{margin:3px 0 0;font-size:12.5px;color:var(--mut)}
+.top-actions{display:flex;align-items:center;gap:9px;flex:none}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;
+  font-size:12px;color:var(--mut);
+  padding:6px 11px;border-radius:999px;border:1px solid var(--line);
+  background:rgba(255,255,255,.03);white-space:nowrap;
+}
+.pill b{width:6px;height:6px;border-radius:50%;background:var(--acc);box-shadow:0 0 8px var(--acc)}
+.btn{
+  border:1px solid transparent;border-radius:11px;
+  padding:9px 16px;font-size:13.5px;font-weight:600;
+  cursor:pointer;transition:.18s;white-space:nowrap;
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn-primary{
+  background:linear-gradient(135deg,#40e3b3,#39b8ff);
+  color:#03151c;border:none;
+  box-shadow:0 10px 26px rgba(58,217,172,.28);
+}
+.btn-primary:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 14px 32px rgba(58,217,172,.38)}
+.btn-ghost{
+  background:rgba(255,255,255,.045);color:var(--txt);border-color:var(--line);
+}
+.btn-ghost:hover:not(:disabled){background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.18)}
+.btn-block{width:100%}
+.link{background:none;border:none;color:var(--mut);font-size:12px;cursor:pointer;padding:0}
+.link:hover{color:var(--acc)}
+/* ===== 布局 ===== */
+.layout{
+  display:grid;grid-template-columns:minmax(0,1fr) 348px;gap:20px;
+  padding:22px 26px 60px;max-width:1620px;margin:0 auto;align-items:start;
+}
+.col-main,.col-side{display:flex;flex-direction:column;gap:20px;min-width:0}
+.card{
+  background:linear-gradient(180deg,rgba(23,34,54,.9),rgba(14,21,35,.92));
+  border:1px solid var(--line);
+  border-radius:var(--r);
+  box-shadow:var(--shadow);
+}
+.stage-card{padding:16px 16px 14px}
+.stage-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.stage-title{font-size:13px;font-weight:700;letter-spacing:.4px;color:var(--mut)}
+.stage-meta{font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+/* ===== 视频 ===== */
+.video-shell{
+  position:relative;border-radius:13px;overflow:hidden;
+  background:#04060c;border:1px solid rgba(255,255,255,.06);
+  aspect-ratio:16/9;
+}
+.video-shell video{width:100%;height:100%;display:block;object-fit:contain;background:#04060c}
+.empty{
+  position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:8px;text-align:center;padding:20px;
+  background:radial-gradient(600px 320px at 50% 35%, rgba(58,217,172,.10), transparent 70%);
+  border:1px dashed rgba(255,255,255,.12);border-radius:13px;
+  transition:.2s;
+}
+.empty.drag{background:rgba(58,217,172,.12);border-color:var(--acc)}
+.empty-icon{
+  width:60px;height:60px;border-radius:50%;display:grid;place-items:center;
+  font-size:20px;color:var(--acc);border:1px solid rgba(58,217,172,.35);
+  background:rgba(58,217,172,.08);margin-bottom:6px;
+}
+.empty-title{margin:0;font-size:15.5px;font-weight:700}
+.empty-sub{margin:0;font-size:12.5px;color:var(--mut)}
+.empty-actions{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap;justify-content:center}
+.pause-veil{
+  position:absolute;top:12px;left:12px;z-index:5;
+  display:none;align-items:center;gap:2px;
+  font-size:12.5px;font-weight:600;color:#eafaf5;
+  background:rgba(8,16,28,.82);border:1px solid rgba(255,191,77,.45);
+  padding:7px 13px;border-radius:999px;backdrop-filter:blur(6px);
+  letter-spacing:.3px;box-shadow:0 8px 22px rgba(0,0,0,.45);
+}
+.pause-veil.on{display:inline-flex}
+.pause-veil .dot{
+  width:9px;height:9px;border-radius:50%;background:var(--warn);
+  box-shadow:0 0 12px var(--warn);animation:pulse 1.1s infinite;margin-right:8px;
+}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.7)}}
+.url-row{display:flex;gap:8px;margin-top:12px}
+.url-row input{
+  flex:1;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:10px;
+  color:var(--txt);padding:9px 12px;font-size:13px;outline:none;
+}
+.url-row input:focus{border-color:rgba(58,217,172,.45)}
+.stage-foot{display:flex;align-items:center;gap:12px;margin-top:12px;font-size:12px;color:var(--mut);flex-wrap:wrap}
+.stage-foot .sep{color:var(--dim)}
+.badge{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;
+  font-size:11.5px;font-weight:600;background:var(--acc-soft);color:var(--acc);
+}
+.badge.gray{background:rgba(255,255,255,.06);color:var(--mut)}
+.badge.warn{background:rgba(255,191,77,.13);color:var(--warn)}
+/* ===== 讲解卡 ===== */
+.explain-card{padding:0;overflow:hidden;transition:.25s;border-color:var(--line)}
+.explain-card.active{
+  border-color:rgba(58,217,172,.45);
+  box-shadow:0 0 0 1px rgba(58,217,172,.15),0 24px 60px rgba(0,0,0,.5),0 0 44px rgba(58,217,172,.12);
+}
+.explain-head{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:15px 18px 12px;border-bottom:1px solid rgba(255,255,255,.05);
+}
+.explain-title{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700}
+.spark{color:var(--acc);font-size:15px}
+.explain-right{display:flex;align-items:center;gap:10px}
+.chip{
+  font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:999px;
+  background:rgba(255,255,255,.06);color:var(--mut);
+}
+.chip.live{background:rgba(58,217,172,.14);color:var(--acc)}
+.chip.work{background:rgba(111,151,255,.16);color:#a7c0ff}
+.chip.err{background:rgba(255,107,129,.14);color:var(--red)}
+.tstamp{font-size:11.5px;color:var(--dim);font-variant-numeric:tabular-nums}
+.explain-body{padding:16px 18px 6px;min-height:96px;max-height:46vh;overflow:auto}
+.explain-body::-webkit-scrollbar{width:7px}
+.explain-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:4px}
+.explain-idle{font-size:13px;color:var(--dim);line-height:1.9}
+.msg-user{
+  border-left:2px solid rgba(111,151,255,.5);padding:2px 0 2px 12px;margin:14px 0 10px;
+  font-size:13px;color:#b9c8e2;
+}
+.msg-user i{font-style:normal;color:var(--dim);font-size:11.5px;display:block;margin-bottom:3px}
+.md-h{font-size:14px;font-weight:700;color:#d7f7ec;margin:16px 0 7px}
+.md-h:first-child{margin-top:0}
+.explain-body p{margin:0 0 10px;font-size:14px;line-height:1.85;color:#d5e0ee}
+.md-list{margin:0 0 12px;padding-left:20px}
+.md-list li{font-size:13.7px;line-height:1.85;color:#cbd8e6;margin-bottom:5px}
+.explain-body strong{color:#ffffff;font-weight:700}
+.explain-body code{
+  background:rgba(0,0,0,.42);border:1px solid rgba(255,255,255,.08);
+  border-radius:5px;padding:1px 5px;font-size:12.5px;color:#9df0d6;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+.code{
+  background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.08);border-radius:10px;
+  padding:12px 14px;overflow:auto;margin:0 0 12px;
+}
+.code code{background:none;border:none;padding:0;color:#cfe9ff;font-size:12.5px;line-height:1.7}
+/* 骨架屏 */
+.skeleton{display:flex;flex-direction:column;gap:10px;padding:4px 0 10px}
+.skeleton i{
+  display:block;height:13px;border-radius:6px;
+  background:linear-gradient(90deg,rgba(255,255,255,.06),rgba(58,217,172,.18),rgba(255,255,255,.06));
+  background-size:220% 100%;animation:shine 1.35s linear infinite;
+}
+.skeleton i:nth-child(1){width:42%}
+.skeleton i:nth-child(2){width:96%}
+.skeleton i:nth-child(3){width:88%}
+.skeleton i:nth-child(4){width:70%}
+@keyframes shine{0%{background-position:120% 0}100%{background-position:-120% 0}}
+.ask-row{display:flex;gap:8px;padding:10px 18px 0}
+.ask-row input{
+  flex:1;background:rgba(0,0,0,.32);border:1px solid var(--line);border-radius:10px;
+  color:var(--txt);padding:10px 13px;font-size:13px;outline:none;
+}
+.ask-row input:focus{border-color:rgba(58,217,172,.45)}
+.explain-foot{
+  display:flex;align-items:center;gap:10px;padding:14px 18px 16px;flex-wrap:wrap;
+}
+.foot-tip{font-size:12px;color:var(--dim)}
+.history{border-top:1px solid rgba(255,255,255,.05);padding:12px 18px 16px}
+.history-toggle{
+  background:none;border:none;color:var(--mut);font-size:12.5px;cursor:pointer;padding:0;
+  display:flex;align-items:center;gap:7px;
+}
+.history-toggle:hover{color:var(--acc)}
+.history-toggle span{
+  background:rgba(255,255,255,.07);border-radius:999px;padding:1px 7px;font-size:11px;
+}
+.history-list{display:flex;flex-direction:column;gap:7px;margin-top:11px}
+.hit{
+  text-align:left;background:rgba(255,255,255,.03);border:1px solid var(--line);
+  border-radius:9px;padding:9px 12px;cursor:pointer;color:var(--mut);
+  font-size:12.5px;transition:.15s;display:flex;gap:10px;align-items:center;
+}
+.hit:hover{background:rgba(58,217,172,.08);border-color:rgba(58,217,172,.3);color:var(--txt)}
+.hit time{flex:none;color:var(--acc);font-variant-numeric:tabular-nums;font-size:11.5px}
+.hit b{flex:1;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* ===== 侧栏 ===== */
+.cam-card,.score-card,.set-card{padding:15px 16px 16px}
+.card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:11px}
+.card-head>span:first-child{font-size:13px;font-weight:700;color:#cfdbea;letter-spacing:.3px}
+.mini{font-size:11.5px;color:var(--dim)}
+.cam-shell{
+  position:relative;border-radius:12px;overflow:hidden;background:#05070d;
+  aspect-ratio:4/3;border:1px solid rgba(255,255,255,.06);
+}
+.cam-shell canvas{width:100%;height:100%;display:block}
+.cam-empty{
+  position:absolute;inset:0;display:grid;place-content:center;text-align:center;gap:4px;
+  font-size:13px;color:var(--mut);background:rgba(5,7,13,.9);
+}
+.cam-empty span{font-size:11.5px;color:var(--dim)}
+.hint{font-size:11.5px;color:var(--dim);line-height:1.7;margin:10px 0 0}
+/* 困惑度 */
+.score-row{display:flex;align-items:baseline;gap:8px;margin-bottom:10px}
+.score-num{
+  font-size:34px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums;
+  background:linear-gradient(135deg,#ffffff,#8ff5d8);-webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.score-unit{font-size:11.5px;color:var(--dim)}
+.score-desc{margin-left:auto;font-size:12px;color:var(--mut)}
+.bar{
+  position:relative;height:9px;border-radius:9px;background:rgba(255,255,255,.06);overflow:hidden;
+}
+.bar-fill{
+  height:100%;width:0%;border-radius:9px;
+  background:linear-gradient(90deg,#2b6d5f,#3ad9ac 55%,#ffbf4d 78%,#ff6b81);
+  transition:width .12s linear;
+}
+.bar-threshold{position:absolute;top:-3px;bottom:-3px;left:90%;width:2px;background:rgba(255,107,129,.65)}
+.features{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.features>div{display:flex;align-items:center;gap:10px}
+.features label{font-size:11.5px;color:var(--mut);width:60px;flex:none}
+.fbar{flex:1;height:5px;border-radius:5px;background:rgba(255,255,255,.05);overflow:hidden}
+.fbar i{display:block;height:100%;width:0%;background:linear-gradient(90deg,#4a8fa8,#6f97ff);border-radius:5px;transition:width .12s linear}
+.slider-row{display:flex;align-items:center;gap:10px;margin:16px 0 12px}
+.slider-row label{font-size:11.5px;color:var(--mut);flex:none}
+.slider-row input[type=range]{
+  flex:1;-webkit-appearance:none;height:4px;border-radius:4px;
+  background:linear-gradient(90deg,var(--acc) var(--p,40%),rgba(255,255,255,.12) var(--p,40%));outline:none;
+}
+.slider-row input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:#eafff9;
+  border:2px solid var(--acc);box-shadow:0 0 8px rgba(58,217,172,.6);cursor:pointer;
+}
+.slider-row span{font-size:11.5px;color:var(--mut);width:32px;text-align:right;font-variant-numeric:tabular-nums}
+/* 设置 */
+.set-card .field{display:block;margin-bottom:10px}
+.field>span{display:block;font-size:11.5px;color:var(--mut);margin-bottom:5px}
+.field input,.field select{
+  width:100%;background:rgba(0,0,0,.32);border:1px solid var(--line);border-radius:9px;
+  color:var(--txt);padding:8px 11px;font-size:12.5px;outline:none;
+}
+.field input:focus,.field select:focus{border-color:rgba(58,217,172,.45)}
+.field select option{background:#101a2b}
+.switch{display:flex;align-items:center;gap:9px;font-size:12.5px;color:#c3d0e1;margin:9px 0;cursor:pointer}
+.switch input{appearance:none;width:34px;height:19px;border-radius:19px;background:rgba(255,255,255,.12);position:relative;cursor:pointer;transition:.18s;flex:none}
+.switch input::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#8ba0bd;transition:.18s}
+.switch input:checked{background:rgba(58,217,172,.28)}
+.switch input:checked::after{left:17px;background:var(--acc)}
+/* 通知条 */
+.toast{
+  position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);
+  background:rgba(14,24,38,.96);border:1px solid rgba(58,217,172,.35);
+  color:#e6f7f1;font-size:13px;padding:11px 18px;border-radius:12px;
+  box-shadow:0 16px 44px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:.25s;z-index:80;
+  max-width:520px;text-align:center;line-height:1.6;
+}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+.warnbar{
+  display:none;align-items:center;gap:10px;margin:0;padding:10px 26px;
+  background:rgba(255,191,77,.1);border-bottom:1px solid rgba(255,191,77,.25);
+  font-size:12.5px;color:#ffe3ad;
+}
+.warnbar.on{display:flex}
+/* 响应式 */
+@media (max-width:1120px){
+  .layout{grid-template-columns:1fr;padding:18px 16px 50px}
+  .col-side{flex-direction:row;flex-wrap:wrap}
+  .col-side>.card{flex:1 1 300px}
+}
+@media (max-width:640px){
+  .topbar{padding:11px 14px;flex-wrap:wrap;gap:10px}
+  .brand p{display:none}
+  .pill{display:none}
+  .explain-foot{gap:8px}
+  .explain-foot .btn{flex:1}
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">困</div>
+    <div>
+      <h1>困惑解答 <span>Confusion Tutor</span></h1>
+      <p>摄像头读你的表情 · 一皱眉就暂停 · AI 当场讲清这一屏的知识点</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span class="pill" id="serverHint"><b></b>本地服务运行中</span>
+    <a class="pill" id="fileHint" style="display:none">⚠ 请用启动脚本打开</a>
+    <a class="btn btn-ghost" href="/player" style="text-decoration:none">课后复习演练场 ↗</a>
+    <button class="btn btn-ghost" id="btnPickTop">选择视频</button>
+    <button class="btn btn-primary" id="btnCamera">开启摄像头检测</button>
+  </div>
+</header>
+
+<div class="warnbar" id="warnbar">当前是文件直接打开模式，摄像头与 AI 接口都不可用。请关闭本页，改用「启动.bat / 启动.command / start.sh」启动后再访问。</div>
+
+<main class="layout">
+  <!-- ===== 左列：视频 + 讲解 ===== -->
+  <section class="col-main">
+    <div class="card stage-card">
+      <div class="stage-head">
+        <div class="stage-title">学习视频</div>
+        <div class="stage-meta" id="videoMeta">未加载</div>
+      </div>
+
+      <div class="video-shell" id="videoShell">
+        <video id="lesson" playsinline controls></video>
+        <div class="empty" id="videoEmpty">
+          <div class="empty-icon">▶</div>
+          <p class="empty-title">把要学的视频放进来</p>
+          <p class="empty-sub">拖到这里，或选择本地视频 / 粘贴视频直链</p>
+          <div class="empty-actions">
+            <button class="btn btn-primary" id="btnPick">选择本地视频</button>
+            <button class="btn btn-ghost" id="btnSample">载入内置示例课</button>
+            <button class="btn btn-ghost" id="btnUrl">粘贴视频链接</button>
+          </div>
+        </div>
+        <div class="pause-veil" id="pauseVeil"><span class="dot"></span>已暂停 · AI 正在讲解这一屏</div>
+      </div>
+
+      <input type="file" id="fileInput" accept="video/*" hidden>
+      <div class="url-row" id="urlRow" hidden>
+        <input id="urlInput" placeholder="https://... .mp4（需为可直接播放的链接）">
+        <button class="btn btn-ghost" id="btnUrlLoad">载入</button>
+      </div>
+
+      <div class="stage-foot">
+        <span class="badge gray" id="videoBadge">未加载视频</span>
+        <span class="sep">·</span>
+        <span id="videoTime">00:00 / 00:00</span>
+        <span class="sep">·</span>
+        <span id="videoName">—</span>
+      </div>
+    </div>
+
+    <div class="card explain-card" id="explainCard">
+      <div class="explain-head">
+        <div class="explain-title"><span class="spark">✦</span> AI 讲解</div>
+        <div class="explain-right">
+          <span class="tstamp" id="explainTime"></span>
+          <span class="chip" id="explainChip">等待中</span>
+        </div>
+      </div>
+
+      <div class="explain-body" id="explainBody">
+        <div class="explain-idle" id="explainIdle">
+          还没有讲解。<br>
+          开摄像头 → 播放视频，检测到困惑时会自动暂停，并在这里生成这一屏知识点的讲解。
+        </div>
+      </div>
+
+      <div class="ask-row" id="askRow" hidden>
+        <input id="askInput" placeholder="还有哪里没懂？继续追问（回车发送）">
+        <button class="btn btn-ghost" id="btnAsk">追问</button>
+      </div>
+
+      <div class="explain-foot">
+        <button class="btn btn-primary" id="btnContinue" hidden>我懂了，继续播放</button>
+        <button class="btn btn-ghost" id="btnManual">手动：我现在有点困惑</button>
+        <button class="btn btn-ghost" id="btnTop2Review">生成课后 Top-2 回看建议</button>
+        <span class="foot-tip" id="footTip"></span>
+      </div>
+
+      <div class="history" id="history" hidden>
+        <button class="history-toggle" id="historyToggle">讲解记录 <span id="historyCount">0</span></button>
+        <div class="history-list" id="historyList" hidden></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 右列：摄像头 / 困惑度 / 模型 ===== -->
+  <aside class="col-side">
+    <div class="card cam-card">
+      <div class="card-head"><span>摄像头 · 表情检测</span><span class="mini" id="faceStatus">未开启</span></div>
+      <div class="cam-shell">
+        <canvas id="camPreview" width="360" height="270"></canvas>
+        <div class="cam-empty" id="camEmpty">摄像头未开启<br><span>画面只在本机处理，不会上传</span></div>
+      </div>
+      <p class="hint" id="calibHint">开启后会先用约 3 秒学习你的自然表情，作为判断基线。</p>
+    </div>
+
+    <div class="card score-card">
+      <div class="card-head"><span>困惑度</span><span class="mini" id="scoreState">待机</span></div>
+      <div class="score-row">
+        <div class="score-num" id="scoreNum">0</div>
+        <span class="score-unit">/ 100</span>
+        <div class="score-desc" id="scoreDesc">等待检测</div>
+      </div>
+      <div class="bar">
+        <div class="bar-fill" id="barFill"></div>
+        <div class="bar-threshold"></div>
+      </div>
+      <div class="features">
+        <div><label>皱眉</label><div class="fbar"><i data-f="brow"></i></div></div>
+        <div><label>眉心收紧</label><div class="fbar"><i data-f="inner"></i></div></div>
+        <div><label>眯眼</label><div class="fbar"><i data-f="squint"></i></div></div>
+      </div>
+      <div class="slider-row">
+        <label>灵敏度</label>
+        <input type="range" id="sens" min="0.15" max="0.7" step="0.01" value="0.30">
+        <span id="sensVal">0.30</span>
+      </div>
+      <button class="btn btn-ghost btn-block" id="btnCalib" disabled>重新校准表情基线</button>
+    </div>
+
+    <div class="card set-card">
+      <div class="card-head"><span>讲解模型</span><button class="link" id="setToggle">收起</button></div>
+      <div id="setBody">
+        <label class="field"><span>服务商预设</span>
+          <select id="preset">
+            <option value="ark">豆包 · 火山方舟（推荐）</option>
+            <option value="openai">OpenAI</option>
+            <option value="custom">自定义 / 其他兼容接口</option>
+          </select>
+        </label>
+        <label class="field"><span>接口地址</span><input id="baseUrl" spellcheck="false"></label>
+        <label class="field"><span>API Key</span><input id="apiKey" type="password" placeholder="粘贴你的 Key" spellcheck="false"></label>
+        <label class="field"><span>模型 ID</span><input id="model" spellcheck="false"></label>
+        <label class="switch"><input type="checkbox" id="autoPause" checked><span>检测到困惑自动暂停</span></label>
+        <label class="switch"><input type="checkbox" id="thinkOff" checked><span>关闭深度思考（回复更快）</span></label>
+        <p class="hint">
+          Key 只存在本机浏览器 localStorage，由本地服务转发给模型厂商，不会发到任何第三方页面。
+          不填 Key 时进入「演示模式」，流程照跑，讲解为示例文案。
+        </p>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<div class="toast" id="toast"></div>
+<video id="camVideo" playsinline muted style="display:none"></video>
+
+<script type="module">
+/* ===================== 0. 基础工具 ===================== */
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const fmt = (s) => {
+  if (!isFinite(s) || s < 0) s = 0;
+  const m = Math.floor(s / 60), sec = Math.floor(s % 60);
+  return String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+};
+const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+let toastTimer = 0;
+function toast(msg, ms = 2600) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('on'), ms);
+}
+
+/* ===================== 1. 状态 ===================== */
+const LS = 'confusion-tutor-v1';
+const defaults = {
+  apiKey: '',
+  baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+  model: 'doubao-seed-2-1-pro-260915',
+  preset: 'ark',
+  sensitivity: 0.30,
+  autoPause: true,
+  thinkingDisabled: true
+};
+const cfg = Object.assign({}, defaults, JSON.parse(localStorage.getItem(LS) || '{}'));
+const saveCfg = () => localStorage.setItem(LS, JSON.stringify(cfg));
+
+const state = {
+  camOn: false,
+  landmarker: null,
+  rafId: 0,
+  lastCamTime: -1,
+  lastDetectAt: 0,
+  calibrating: false,
+  calibStart: 0,
+  calibSamples: [],
+  baseline: null,
+  raw: 0, gap: 0, score: 0, smooth: 0, highSince: 0,
+  busy: false,
+  awaitingContinue: false,
+  cooldownUntil: 0,
+  history: [],
+  transcript: [],
+  frame: null,
+  lastFrameTime: 0,
+  faceLostAt: 0
+};
+
+/* ===================== 2. 界面文案/渲染 ===================== */
+const els = {
+  lesson: $('lesson'), camVideo: $('camVideo'), camPreview: $('camPreview'),
+  explainCard: $('explainCard'), explainBody: $('explainBody'), explainChip: $('explainChip'),
+  explainTime: $('explainTime'), askRow: $('askRow'), askInput: $('askInput'),
+  btnContinue: $('btnContinue'), footTip: $('footTip'), pauseVeil: $('pauseVeil'),
+  history: $('history'), historyList: $('historyList'), historyCount: $('historyCount')
+};
+
+function setChip(text, kind = '') {
+  els.explainChip.textContent = text;
+  els.explainChip.className = 'chip ' + kind;
+}
+function setScoreState(text) { $('scoreState').textContent = text; }
+function setFaceStatus(text) { $('faceStatus').textContent = text; }
+
+/* ---------- Markdown 轻渲染 ---------- */
+function inlineMd(s) {
+  return s
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+function mdToHtml(md) {
+  const codes = [];
+  let src = md.replace(/```[a-zA-Z]*\n?([\s\S]*?)```/g, (_, code) => {
+    codes.push('<pre class="code"><code>' + escapeHtml(code.replace(/\n$/, '')) + '</code></pre>');
+    return '\u0000' + (codes.length - 1) + '\u0000';
+  });
+  src = escapeHtml(src);
+  const lines = src.split('\n');
+  let html = '', list = null;
+  const closeList = () => { if (list) { html += '</' + list + '>'; list = null; } };
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (!t) { closeList(); continue; }
+    const ph = t.match(/^\u0000(\d+)\u0000$/);
+    if (ph) { closeList(); html += codes[+ph[1]]; continue; }
+    if (/^#{1,4}\s+/.test(t)) { closeList(); html += '<div class="md-h">' + inlineMd(t.replace(/^#{1,4}\s+/, '')) + '</div>'; continue; }
+    const ul = t.match(/^[-*·•]\s+(.*)$/);
+    const ol = t.match(/^(\d+)[.、)]\s*(.*)$/);
+    if (ul || ol) {
+      const type = ul ? 'ul' : 'ol';
+      if (list !== type) { closeList(); html += '<' + type + ' class="md-list">'; list = type; }
+      html += '<li>' + inlineMd(ul ? ul[1] : ol[2]) + '</li>';
+      continue;
+    }
+    closeList();
+    html += '<p>' + inlineMd(t) + '</p>';
+  }
+  closeList();
+  return html;
+}
+
+function renderTranscript() {
+  if (!state.transcript.length) return;
+  els.explainBody.innerHTML = state.transcript.map((m) => {
+    if (m.role === 'user') {
+      return '<div class="msg-user"><i>你的追问</i>' + escapeHtml(m.text) + '</div>';
+    }
+    return mdToHtml(m.text);
+  }).join('');
+  els.explainBody.scrollTop = 0;
+}
+
+function setLoading(t) {
+  els.explainCard.classList.add('active');
+  setChip('生成中', 'work');
+  els.explainTime.textContent = '@ ' + fmt(t);
+  els.explainBody.innerHTML =
+    '<div class="skeleton"><i></i><i></i><i></i><i></i></div>' +
+    '<div class="explain-idle">正在截取这一帧画面，识别知识点并讲解…</div>';
+  els.askRow.hidden = true;
+}
+
+function setError(msg) {
+  setChip('生成失败', 'err');
+  els.explainBody.innerHTML = '<p style="color:#ffb3bd;font-size:13.5px;line-height:1.8">' + escapeHtml(msg) + '</p>' +
+    '<p class="explain-idle">可以在右侧「讲解模型」里检查接口地址、Key 与模型 ID；也可以先不填 Key，用演示模式验证整个流程。</p>';
+  els.askRow.hidden = true;
+}
+
+/* ===================== 3. 视频 ===================== */
+const video = els.lesson;
+
+function showVideoBadge(text, kind = 'gray') {
+  const b = $('videoBadge');
+  b.textContent = text;
+  b.className = 'badge ' + kind;
+}
+
+function updateVideoMeta() {
+  $('videoTime').textContent = fmt(video.currentTime) + ' / ' + fmt(video.duration);
+}
+video.addEventListener('timeupdate', updateVideoMeta);
+video.addEventListener('loadedmetadata', () => {
+  video.controls = true;
+  $('videoEmpty').style.display = 'none';
+  $('videoMeta').textContent = '时长 ' + fmt(video.duration);
+  updateVideoMeta();
+  showVideoBadge('已加载', '');
+  $('videoName').textContent = video.dataset.name || '本地视频';
+});
+video.addEventListener('error', () => {
+  showVideoBadge('无法播放这个链接', 'warn');
+  toast('视频加载失败：链接可能不是直链，或需要登录/跨域权限。建议下载后用「选择本地视频」。', 4200);
+});
+video.addEventListener('play', () => {
+  showVideoBadge('播放中', '');
+  if (state.awaitingContinue && !state.busy) {
+    state.awaitingContinue = false;
+    state.cooldownUntil = Date.now() + 6000;
+    els.pauseVeil.classList.remove('on');
+    els.btnContinue.hidden = true;
+    setChip('学习中', 'live');
+  }
+});
+video.addEventListener('pause', () => {
+  if (state.busy) showVideoBadge('已暂停 · AI 讲解中', 'warn');
+  else if (!state.awaitingContinue) showVideoBadge('已暂停', 'gray');
+});
+
+function loadVideo(src, name) {
+  video.dataset.name = name;
+  video.src = src;
+  video.load();
+  $('videoEmpty').style.display = 'none';
+  $('videoName').textContent = name;
+  $('videoMeta').textContent = '加载中…';
+}
+
+$('btnPick').addEventListener('click', () => $('fileInput').click());
+$('btnPickTop').addEventListener('click', () => $('fileInput').click());
+$('btnSample').addEventListener('click', () => {
+  loadVideo('/test_lecture.webm', '计算机视觉导论 · 内置示例课');
+});
+$('btnUrl').addEventListener('click', () => {
+  const row = $('urlRow');
+  row.hidden = !row.hidden;
+  if (!row.hidden) $('urlInput').focus();
+});
+$('btnUrlLoad').addEventListener('click', () => {
+  const url = $('urlInput').value.trim();
+  if (!url) return toast('先粘贴一个视频链接');
+  loadVideo(url, url.split('/').pop().slice(0, 40) || '网络视频');
+});
+$('urlInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btnUrlLoad').click(); });
+$('fileInput').addEventListener('change', (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  loadVideo(URL.createObjectURL(f), f.name);
+});
+const shell = $('videoShell');
+['dragenter', 'dragover'].forEach((ev) => shell.addEventListener(ev, (e) => {
+  e.preventDefault();
+  $('videoEmpty').classList.add('drag');
+}));
+['dragleave', 'drop'].forEach((ev) => shell.addEventListener(ev, (e) => {
+  e.preventDefault();
+  $('videoEmpty').classList.remove('drag');
+}));
+shell.addEventListener('drop', (e) => {
+  const f = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f && f.type.startsWith('video')) loadVideo(URL.createObjectURL(f), f.name);
+});
+
+/* 截帧 */
+function captureFrame() {
+  if (!video.videoWidth) return null;
+  const w = Math.min(1200, video.videoWidth);
+  const h = Math.round(video.videoHeight * w / video.videoWidth);
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  c.getContext('2d').drawImage(video, 0, 0, w, h);
+  try {
+    return c.toDataURL('image/jpeg', 0.82);
+  } catch (err) {
+    return { error: 'tainted' };
+  }
+}
+
+/* ===================== 4. 摄像头 + MediaPipe ===================== */
+const camVideo = els.camVideo;
+
+async function ensureLandmarker() {
+  if (state.landmarker) return state.landmarker;
+  setFaceStatus('加载模型…');
+  const mod = await import('./assets/vision/vision_bundle.mjs');
+  const fileset = await mod.FilesetResolver.forVisionTasks('./assets/vision/wasm');
+  let lastErr;
+  for (const delegate of ['GPU', 'CPU']) {
+    try {
+      state.landmarker = await mod.FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: './assets/models/face_landmarker.task',
+          delegate
+        },
+        runningMode: 'VIDEO',
+        numFaces: 1,
+        outputFaceBlendshapes: true,
+        minFaceDetectionConfidence: 0.5,
+        minFacePresenceConfidence: 0.5,
+        minTrackingConfidence: 0.5
+      });
+      return state.landmarker;
+    } catch (err) { lastErr = err; }
+  }
+  throw lastErr || new Error('模型加载失败');
+}
+
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
+    });
+    camVideo.srcObject = stream;
+    await camVideo.play();
+    await ensureLandmarker();
+    state.camOn = true;
+    $('camEmpty').style.display = 'none';
+    $('btnCamera').textContent = '关闭摄像头';
+    $('btnCalib').disabled = false;
+    startCalibration();
+    startLoop();
+    toast('摄像头已开启，请保持自然表情约 3 秒，正在学习你的基线');
+  } catch (err) {
+    console.error(err);
+    const name = (err && err.name) || '';
+    if (name === 'NotAllowedError') toast('摄像头被拒绝：请在浏览器地址栏左侧允许摄像头权限后重试', 4200);
+    else if (name === 'NotFoundError') toast('没有找到摄像头设备');
+    else toast('摄像头启动失败：' + (err && err.message ? err.message : err), 4200);
+    setFaceStatus('开启失败');
+  }
+}
+
+function stopCamera() {
+  state.camOn = false;
+  state.faceLostAt = 0;
+  if (camVideo.srcObject) {
+    camVideo.srcObject.getTracks().forEach((t) => t.stop());
+    camVideo.srcObject = null;
+  }
+  cancelAnimationFrame(state.rafId);
+  state.rafId = 0;
+  $('camEmpty').style.display = 'grid';
+  $('btnCamera').textContent = '开启摄像头检测';
+  $('btnCalib').disabled = true;
+  setFaceStatus('未开启');
+  setScoreState('待机');
+  renderScore(0, 0, false);
+}
+
+$('btnCamera').addEventListener('click', () => (state.camOn ? stopCamera() : startCamera()));
+$('btnCalib').addEventListener('click', () => {
+  if (!state.camOn) return;
+  startCalibration();
+  toast('重新校准：请保持自然表情 3 秒');
+});
+
+function startCalibration() {
+  state.calibrating = true;
+  state.calibStart = performance.now();
+  state.calibSamples = [];
+  state.baseline = null;
+  $('calibHint').textContent = '正在学习你的自然表情…（保持放松，别看镜头太用力）';
+  setFaceStatus('校准中');
+}
+
+/* 检测主循环 */
+function startLoop() {
+  if (state.rafId) return;
+  const tick = () => {
+    state.rafId = requestAnimationFrame(tick);
+    if (!state.camOn) return;
+    const now = performance.now();
+    if (now - state.lastDetectAt < 55) return;
+    if (camVideo.readyState < 2 || !state.landmarker) return;
+    if (camVideo.currentTime === state.lastCamTime) return;
+    state.lastCamTime = camVideo.currentTime;
+    state.lastDetectAt = now;
+    let res;
+    try { res = state.landmarker.detectForVideo(camVideo, now); }
+    catch (err) { return; }
+    handleResult(res, now);
+  };
+  state.rafId = requestAnimationFrame(tick);
+}
+
+const FACE_IDX = { innerL: 55, innerR: 285, sideL: 234, sideR: 454, eyeUL: 159, eyeUR: 386 };
+
+function dist(a, b) {
+  const dx = a.x - b.x, dy = a.y - b.y;
+  return Math.sqrt(dx * dx + dy * dy);
+}
+
+function handleResult(res, now) {
+  const face = res && res.faceLandmarks && res.faceLandmarks[0];
+  const blend = res && res.faceBlendshapes && res.faceBlendshapes[0];
+  if (!face || !blend) {
+    if (!state.faceLostAt) state.faceLostAt = now;
+    if (state.calibrating && now - state.calibStart > 6000) {
+      state.calibrating = false;
+      $('calibHint').textContent = '没看清你的脸：请正对镜头、光线充足后点「重新校准」。';
+      setFaceStatus('校准未完成');
+    }
+    if (now - state.faceLostAt > 1200) setFaceStatus('未检测到人脸');
+    drawPreview(null);
+    return;
+  }
+  state.faceLostAt = 0;
+  setFaceStatus('已锁定人脸');
+
+  const map = {};
+  for (const c of blend.categories) map[c.categoryName] = c.score;
+  const s = (n) => (map[n] || 0);
+
+  const brow = (s('browDownLeft') + s('browDownRight')) / 2;
+  const inner = s('browInnerUp');
+  const squint = (s('eyeSquintLeft') + s('eyeSquintRight')) / 2;
+
+  const width = Math.max(1e-6, dist(face[FACE_IDX.sideL], face[FACE_IDX.sideR]));
+  const gap = dist(face[FACE_IDX.innerL], face[FACE_IDX.innerR]) / width;
+
+  let geo = 0;
+  if (state.baseline && state.baseline.gap > 0) {
+    geo = clamp((state.baseline.gap - gap) / (state.baseline.gap * 0.2), 0, 1);
+  }
+  const raw = 0.55 * brow + 0.25 * inner + 0.08 * squint + 0.12 * geo;
+
+  // 校准采样
+  if (state.calibrating) {
+    state.calibSamples.push({ raw, gap });
+    const elapsed = now - state.calibStart;
+    if ((elapsed > 2600 && state.calibSamples.length >= 18) || elapsed > 5200) {
+      if (state.calibSamples.length >= 10) {
+        const n = state.calibSamples.length;
+        const avgRaw = state.calibSamples.reduce((a, b) => a + b.raw, 0) / n;
+        const avgGap = state.calibSamples.reduce((a, b) => a + b.gap, 0) / n;
+        state.baseline = { raw: avgRaw, gap: avgGap };
+        state.calibrating = false;
+        $('calibHint').textContent = '基线已就绪：' + (n || 0) + ' 帧样本。放松时困惑度应接近 0。';
+        toast('表情基线校准完成，可以开始学习了');
+      } else {
+        $('calibHint').textContent = '样本不足，请正对摄像头再试一次';
+        setFaceStatus('校准失败');
+        state.calibrating = false;
+      }
+    }
+  }
+
+  const base = state.baseline ? state.baseline.raw : 0.05;
+  const effective = Math.max(0, raw - base);
+  const score = clamp(effective / cfg.sensitivity, 0, 1);
+  state.raw = raw; state.gap = gap; state.score = score;
+  state.smooth = state.smooth * 0.72 + score * 0.28;
+
+  renderScore(state.smooth, { brow, inner, squint });
+  drawPreview(face, { brow, inner });
+  evaluateTrigger(now);
+}
+
+function renderScore(value, feats, alive = true) {
+  const pct = Math.round(clamp(value, 0, 1) * 100);
+  $('scoreNum').textContent = alive === false ? 0 : pct;
+  $('barFill').style.width = (alive === false ? 0 : pct) + '%';
+  if (feats) {
+    const set = (k, v) => {
+      const el = document.querySelector('.fbar i[data-f="' + k + '"]');
+      if (el) el.style.width = Math.round(clamp(v, 0, 1) * 100) + '%';
+    };
+    set('brow', feats.brow);
+    set('inner', feats.inner);
+    set('squint', feats.squint);
+  }
+  let text = '平静';
+  if (alive === false) text = '等待检测';
+  else if (value < 0.35) text = '平静';
+  else if (value < 0.7) text = '有点皱眉';
+  else if (value < 0.9) text = '接近阈值';
+  else text = '困惑！';
+  $('scoreDesc').textContent = text;
+}
+
+function drawPreview(face, feats) {
+  const c = els.camPreview;
+  const ctx = c.getContext('2d');
+  ctx.save();
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.translate(c.width, 0);
+  ctx.scale(-1, 1);
+  try { ctx.drawImage(camVideo, 0, 0, c.width, c.height); } catch (e) {}
+  ctx.restore();
+
+  if (face) {
+    ctx.save();
+    ctx.translate(c.width, 0);
+    ctx.scale(-1, 1);
+    const hot = feats && (feats.brow > 0.25 || feats.inner > 0.3);
+    const color = hot ? 'rgba(255,191,77,.95)' : 'rgba(58,217,172,.9)';
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    for (const i of [FACE_IDX.innerL, FACE_IDX.innerR, FACE_IDX.eyeUL, FACE_IDX.eyeUR]) {
+      const p = face[i];
+      ctx.beginPath();
+      ctx.arc(p.x * c.width, p.y * c.height, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+/* 触发判定 */
+function evaluateTrigger(now) {
+  if (!cfg.autoPause || state.busy || state.awaitingContinue || state.calibrating) return;
+  if (!state.baseline) return;
+  if (!video.src || video.paused || video.ended) return;
+  if (Date.now() < state.cooldownUntil) return;
+  if (state.smooth >= 0.9) {
+    if (!state.highSince) state.highSince = now;
+    else if (now - state.highSince > 900) triggerConfusion('camera');
+  } else if (state.smooth < 0.72) {
+    state.highSince = 0;
+  }
+}
+
+/* ===================== 5. AI 讲解 ===================== */
+const SYSTEM_PROMPT = [
+  '你是一位耐心的学习助教，负责在学员看学习视频卡住时，针对当前画面把知识点讲清楚。',
+  '你会收到视频某一刻的画面截图：可能是课件幻灯片、板书、代码、公式、图表、实验画面，或带字幕的讲课画面。',
+  '请严格按下面的结构输出（中文，总长 300 字以内，Markdown 格式）：',
+  '### 这一屏在讲什么',
+  '一句话点明画面中的核心知识点（如果是公式/代码，说出它的名字或作用）。',
+  '### 讲清楚',
+  '2-4 个要点：为什么是这样、关键条件、常见误区。若画面是公式或代码，逐步解释关键步骤或每一行的作用。',
+  '### 一句话记住',
+  '一句便于记忆的总结。',
+  '要求：只讲画面里能看到的内容，看不清的部分直接说明「画面较模糊，无法确认 XX」，不要编造；不要客套，不要重复用户的提问。'
+].join('\n');
+
+async function callAI(messages) {
+  const res = await fetch('/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      baseUrl: cfg.baseUrl,
+      apiKey: cfg.apiKey,
+      model: cfg.model,
+      thinkingDisabled: cfg.thinkingDisabled,
+      messages
+    })
+  });
+  let data;
+  try { data = await res.json(); } catch (e) { throw new Error('本地服务没有返回有效数据（HTTP ' + res.status + '）'); }
+  if (!data.ok) throw new Error(data.error || '调用失败');
+  return data.content;
+}
+
+function demoExplanation(t) {
+  return [
+    '**演示模式（未配置 API Key）**',
+    '这一刻（' + fmt(t) + '）的画面截取、暂停与讲解流程都已经真实跑通了，只是讲解内容还是示例文案。',
+    '### 配置后会发生什么',
+    '- 你截图里的这一帧会被送到视觉模型，先被识别成「课件文字 / 板书 / 公式 / 代码 / 图表」中的哪一类；',
+    '- 再针对识别出的知识点生成三段式讲解：这一屏在讲什么、为什么这样、一句话记住；',
+    '- 如果你追问「第二步为什么这样」，它会带着这一帧的上下文继续解释。',
+    '### 一句话记住',
+    '在右侧「讲解模型」里填上接口地址、Key 和模型 ID，然后点「继续播放」再试一次，就会得到真正针对画面的讲解。'
+  ].join('\n');
+}
+
+async function generateExplanation(t, frame) {
+  if (!cfg.apiKey) return demoExplanation(t);
+  const content = [];
+  let note = '这是学员正在观看的学习视频在 ' + fmt(t) + ' 的画面。请针对画面里的知识点做讲解。';
+  if (frame && frame.error) {
+    note += '（注意：这一帧画面无法读取，请只根据时间点给出一般性的学习建议，并提醒学员。）';
+  }
+  content.push({ type: 'text', text: note });
+  if (frame && !frame.error) {
+    content.push({ type: 'image_url', image_url: { url: frame } });
+  }
+  const userMsg = { role: 'user', content };
+  state.convo = [userMsg];
+  return callAI([{ role: 'system', content: SYSTEM_PROMPT }, userMsg]);
+}
+
+async function triggerConfusion(source) {
+  if (state.busy) return;
+  if (!video.src) { toast('先加载一个学习视频'); return; }
+  state.busy = true;
+  state.awaitingContinue = true;
+  state.highSince = 0;
+  try { video.pause(); } catch (e) {}
+  els.pauseVeil.classList.add('on');
+  const t = video.currentTime;
+  setLoading(t);
+  els.btnContinue.hidden = true;
+  $('footTip').textContent = source === 'manual' ? '手动触发' : '检测到困惑，已自动暂停';
+
+  // 把上一条讲解存档
+  if (state.transcript.length) {
+    state.history.unshift({
+      time: state.historyTime || '00:00',
+      text: state.transcript[0].text || '',
+      transcript: JSON.parse(JSON.stringify(state.transcript))
+    });
+    renderHistory();
+  }
+  state.historyTime = fmt(t);
+  state.transcript = [];
+  syncConfusionToReviewBackend(t);
+
+  const frame = captureFrame();
+  try {
+    const text = await generateExplanation(t, frame);
+    state.transcript = [{ role: 'assistant', text }];
+    renderTranscript();
+    setChip(cfg.apiKey ? '讲解就绪' : '演示讲解', cfg.apiKey ? 'live' : 'work');
+    els.explainTime.textContent = '@ ' + fmt(t);
+    els.askRow.hidden = false;
+    els.btnContinue.hidden = false;
+    els.pauseVeil.classList.remove('on');
+    showVideoBadge('已暂停 · 已生成讲解', 'warn');
+    const rect = els.explainCard.getBoundingClientRect();
+    if (rect.top > window.innerHeight - 120) {
+      els.explainCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    $('footTip').textContent = '看完点「继续播放」';
+  } catch (err) {
+    console.error(err);
+    setError(err.message || String(err));
+    els.btnContinue.hidden = false;
+    els.pauseVeil.classList.remove('on');
+    $('footTip').textContent = '讲解生成失败，你也可以继续播放';
+  } finally {
+    state.busy = false;
+  }
+}
+
+const tutorSessionId = 'sess_tutor_' + Math.random().toString(36).slice(2, 8);
+
+async function syncConfusionToReviewBackend(t) {
+  const vTitle = video.dataset.name || '智能助教课程';
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
+  try {
+    await fetch('/api/cv/points?session_id=' + encodeURIComponent(tutorSessionId), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify([{
+        video_time: Math.max(0, Number(t.toFixed(2))),
+        flow_micro_score: 0.78,
+        au_confusion_score: Math.max(0.72, Number((state.smooth || 0.9).toFixed(2))),
+        yaw: 0, pitch: 0, roll: 0, is_away: false,
+        s_cv_calibrated: Math.max(0.75, Number((state.smooth || 0.9).toFixed(2)))
+      }])
+    });
+    await fetch('/api/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session_id: tutorSessionId,
+        current_video_time: t,
+        is_playing: false,
+        playback_rate: video.playbackRate || 1.0,
+        events: [{
+          session_id: tutorSessionId,
+          video_url: location.origin + '/tutor',
+          event_type: 'pause',
+          video_time: Math.max(0, Number(t.toFixed(2))),
+          delta_sec: 0,
+          playback_rate: video.playbackRate || 1.0,
+          duration_sec: 6.0,
+          timestamp: Date.now() / 1000
+        }]
+      })
+    });
+  } catch (e) {
+    // 独立 server.py 模式下忽略复习后端同步
+  }
+}
+
+$('btnTop2Review').addEventListener('click', async () => {
+  if (!video.src) return toast('请先加载学习视频');
+  const vTitle = video.dataset.name || '智能助教课程';
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
+  try {
+    const res = await fetch('/api/recommend', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session_id: tutorSessionId,
+        video_url: video.dataset.name && video.dataset.name.includes('内置示例课') ? location.origin + '/player' : 'https://tutor.local/' + encodeURIComponent(vTitle),
+        video_title: vTitle,
+        duration_sec: dur,
+        current_video_time: video.currentTime || 0
+      })
+    });
+    if (!res.ok) throw new Error('当前为独立轻量模式，请使用统一后端 main.py 启动以启用 Top-2 复习重排');
+    const rec = await res.json();
+    const items = rec.recommendations || [];
+    if (!items.length) return toast('暂无推荐片段');
+    const md = [
+      '### 本节课后重点复习建议 (Top-2)',
+      ...items.map((it, idx) => `- **Top-${idx + 1} [${it.formatted_time}] ${it.title}**（综合得分 \`${Math.round(it.score * 100)}%\`）：${it.reason}`)
+    ].join('\n');
+    state.transcript = [{ role: 'assistant', text: md }];
+    renderTranscript();
+    els.explainCard.classList.add('active');
+    setChip('课后 Top-2 回看', 'live');
+    // 添加一键跳转按钮
+    const jumpWrap = document.createElement('div');
+    jumpWrap.style.cssText = 'display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;';
+    items.slice(0, 2).forEach((it) => {
+      const jb = document.createElement('button');
+      jb.className = 'btn btn-ghost';
+      jb.textContent = `↪ 跳回 ${it.formatted_time} · ${it.title}`;
+      jb.onclick = () => {
+        video.currentTime = Number(it.start_sec);
+        video.play().catch(() => {});
+        toast(`已精准跳回 ${it.formatted_time}`);
+      };
+      jumpWrap.appendChild(jb);
+    });
+    els.explainBody.appendChild(jumpWrap);
+  } catch (err) {
+    toast(err.message || '请通过统一后端启动以使用 Top-2 复习卡片', 3500);
+  }
+});
+
+$('btnManual').addEventListener('click', () => {
+  if (state.busy) return toast('正在生成上一条讲解…');
+  triggerConfusion('manual');
+});
+
+function resumePlayback() {
+  if (!video.src) return;
+  state.awaitingContinue = false;
+  state.cooldownUntil = Date.now() + 6000;
+  state.smooth = 0;
+  state.highSince = 0;
+  els.pauseVeil.classList.remove('on');
+  els.btnContinue.hidden = true;
+  els.explainCard.classList.remove('active');
+  setChip('学习中', 'live');
+  $('footTip').textContent = '继续学习中，6 秒内不会再次触发';
+  video.play().catch(() => {});
+}
+$('btnContinue').addEventListener('click', resumePlayback);
+
+/* 追问 */
+async function ask() {
+  const q = els.askInput.value.trim();
+  if (!q || state.busy) return;
+  els.askInput.value = '';
+  if (!cfg.apiKey) { toast('演示模式下追问不生效，填上 API Key 后可用'); return; }
+  state.busy = true;
+  state.transcript.push({ role: 'user', text: q });
+  renderTranscript();
+  els.explainBody.innerHTML += '<div class="skeleton"><i></i><i></i><i></i></div>';
+  state.convo = state.convo || [];
+  state.convo.push({ role: 'user', content: q });
+  try {
+    const text = await callAI([{ role: 'system', content: SYSTEM_PROMPT }, ...state.convo]);
+    state.convo.push({ role: 'assistant', content: text });
+    state.transcript.push({ role: 'assistant', text });
+    renderTranscript();
+  } catch (err) {
+    state.transcript.push({ role: 'assistant', text: '**追问失败**：' + (err.message || err) });
+    renderTranscript();
+  } finally { state.busy = false; }
+}
+$('btnAsk').addEventListener('click', ask);
+els.askInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') ask(); });
+
+/* 讲解记录 */
+function renderHistory() {
+  if (!state.history.length) { $('history').hidden = true; return; }
+  $('history').hidden = false;
+  $('historyCount').textContent = state.history.length;
+  els.historyList.innerHTML = state.history.map((h, i) =>
+    '<button class="hit" data-i="' + i + '"><time>' + h.time + '</time><b>' +
+    escapeHtml((h.text || '').replace(/[#*`]/g, '').slice(0, 46)) + '</b></button>'
+  ).join('');
+  els.historyList.querySelectorAll('.hit').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const h = state.history[+btn.dataset.i];
+      state.transcript = JSON.parse(JSON.stringify(h.transcript));
+      renderTranscript();
+      els.explainCard.classList.add('active');
+      setChip('历史讲解');
+      els.explainTime.textContent = '@ ' + h.time;
+      toast('已切到 ' + h.time + ' 的讲解');
+    });
+  });
+}
+$('historyToggle').addEventListener('click', () => {
+  els.historyList.hidden = !els.historyList.hidden;
+});
+
+/* ===================== 6. 设置 ===================== */
+function updateSliderVisual() {
+  const p = ((cfg.sensitivity - 0.15) / 0.55) * 100;
+  $('sens').style.setProperty('--p', p + '%');
+}
+function applyCfgToUI() {
+  $('preset').value = cfg.preset || 'custom';
+  $('baseUrl').value = cfg.baseUrl || '';
+  $('apiKey').value = cfg.apiKey || '';
+  $('model').value = cfg.model || '';
+  $('autoPause').checked = !!cfg.autoPause;
+  $('thinkOff').checked = !!cfg.thinkingDisabled;
+  $('sens').value = cfg.sensitivity;
+  $('sensVal').textContent = Number(cfg.sensitivity).toFixed(2);
+  updateSliderVisual();
+}
+
+const PRESETS = {
+  ark: { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-2-1-pro-260915' },
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  custom: {}
+};
+$('preset').addEventListener('change', (e) => {
+  const p = PRESETS[e.target.value];
+  cfg.preset = e.target.value;
+  if (p && p.baseUrl) {
+    cfg.baseUrl = p.baseUrl;
+    cfg.model = p.model;
+    $('baseUrl').value = cfg.baseUrl;
+    $('model').value = cfg.model;
+  }
+  saveCfg();
+});
+$('baseUrl').addEventListener('input', (e) => { cfg.baseUrl = e.target.value.trim(); saveCfg(); });
+$('apiKey').addEventListener('input', (e) => { cfg.apiKey = e.target.value.trim(); saveCfg(); });
+$('model').addEventListener('input', (e) => { cfg.model = e.target.value.trim(); saveCfg(); });
+$('autoPause').addEventListener('change', (e) => { cfg.autoPause = e.target.checked; saveCfg(); });
+$('thinkOff').addEventListener('change', (e) => { cfg.thinkingDisabled = e.target.checked; saveCfg(); });
+$('sens').addEventListener('input', (e) => {
+  cfg.sensitivity = parseFloat(e.target.value);
+  $('sensVal').textContent = cfg.sensitivity.toFixed(2);
+  updateSliderVisual();
+  state.highSince = 0;
+  saveCfg();
+});
+$('setToggle').addEventListener('click', () => {
+  const body = $('setBody');
+  body.hidden = !body.hidden;
+  $('setToggle').textContent = body.hidden ? '展开' : '收起';
+});
+
+/* ===================== 7. 启动自检 ===================== */
+function init() {
+  video.controls = false;
+  applyCfgToUI();
+  if (location.protocol === 'file:') {
+    $('warnbar').classList.add('on');
+    $('serverHint').style.display = 'none';
+    $('fileHint').style.display = 'inline-flex';
+  }
+  setChip('等待中');
+  renderScore(0, null, false);
+  video.addEventListener('ended', () => showVideoBadge('播放结束', 'gray'));
+  // 预热：进入页面后不主动开摄像头，等用户点击
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && state.camOn) {
+      // 页面切走时释放一次检测压力，回来后继续
+      cancelAnimationFrame(state.rafId);
+      state.rafId = 0;
+    } else if (!document.hidden && state.camOn && !state.rafId) {
+      startLoop();
+    }
+  });
+}
+init();
+</script>
+</body>
+</html>

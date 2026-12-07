@@ -172,3 +172,11 @@ class RecommendResponse(BaseModel):
     session_id: str
     mode: str
     recommendations: List[RecommendationItem]
+
+
+class ChatProxyRequest(BaseModel):
+    baseUrl: str = ""
+    apiKey: str = ""
+    model: str = ""
+    messages: list = Field(default_factory=list)
+    thinkingDisabled: bool = False
