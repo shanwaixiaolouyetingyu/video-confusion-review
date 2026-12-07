@@ -567,14 +567,14 @@ class WebcamConfusionEngine:
                 posture_boost += 0.06
             posture_boost += 0.08 * cues.forward_lean + 0.12 * cues.hand_on_face + 0.07 * cues.cognitive_freeze
 
-        # 综合多部位物理分数：采用『主导微动作峰值 + 多部位协同加成』，避免单部位动眉毛被其他静止部位均值稀释
-        primary_micro = max(au_cal, 0.94 * flow_cal, 0.88 * cues.mouth_press)
+        # 综合多部位物理分数：采用『主导微动作峰值 + 多部位协同加成』，确保已通过个人基线 2σ 校准的眉动/抿嘴不被二次折半稀释
+        primary_micro = max(au_cal, 0.95 * flow_cal, 0.90 * cues.mouth_press)
         physics_score = float(
             np.clip(
-                0.56 * primary_micro
+                0.76 * primary_micro
                 + 0.24 * (0.5 * au_cal + 0.5 * flow_cal)
-                + 0.12 * cues.mouth_press
-                + 0.08 * max(reg_saccade, pupil_res)
+                + 0.14 * cues.mouth_press
+                + 0.10 * max(reg_saccade, pupil_res)
                 + posture_boost,
                 0.0,
                 1.0,
@@ -595,9 +595,9 @@ class WebcamConfusionEngine:
 
         if dl_out is not None:
             dl_prob, dl_qual = dl_out
-            # 协同极大融合：既保留 42M 时空网络对长程定格的捕捉，又保证瞬态皱眉/动眉/抿嘴秒级响应不被压平
-            blended_dl_phys = 0.45 * dl_prob + 0.55 * physics_score
-            inst_score = float(np.clip(max(blended_dl_phys, 0.88 * physics_score), 0.0, 1.0))
+            # 协同极大融合：既保留 42M 时空网络对长程定格的捕捉，又保证瞬态皱眉/动眉/抿嘴秒级冲上 0.50~0.80+
+            blended_dl_phys = 0.42 * dl_prob + 0.58 * physics_score
+            inst_score = float(np.clip(max(blended_dl_phys, 0.96 * physics_score), 0.0, 1.0))
             vis_conf = round(0.5 * vis_conf + 0.5 * dl_qual, 4)
         else:
             inst_score = physics_score
