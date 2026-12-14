@@ -37,7 +37,17 @@ def extension_origin() -> str:
     """Chromium derives unpacked IDs from the absolute directory unless an ID is pinned."""
     extension_id = os.getenv("VCR_EXTENSION_ID", "").strip()
     if not extension_id:
-        directory = Path(__file__).resolve().parents[1] / "extension"
+        import sys
+
+        if getattr(sys, "frozen", False):
+            exe_dir = Path(sys.executable).resolve().parent
+            directory = exe_dir / "extension"
+            if not directory.is_dir() and len(exe_dir.parents) >= 3:
+                mac_sibling = exe_dir.parents[2] / "extension"
+                if mac_sibling.is_dir():
+                    directory = mac_sibling
+        else:
+            directory = Path(__file__).resolve().parents[1] / "extension"
         encoded = str(directory).encode("utf-16-le") if os.name == "nt" else os.fsencode(directory)
         digest = sha256(encoded).hexdigest()[:32]
         extension_id = "".join(chr(ord("a") + int(c, 16)) for c in digest)
@@ -46,6 +56,60 @@ def extension_origin() -> str:
 
 def reject(status: int, code: str, message: str, **headers) -> HTTPException:
     return HTTPException(status, detail={"code": code, "message": message}, headers=headers)
+
+
+def user_config_path() -> Path:
+    custom = os.getenv("VCR_CONFIG_FILE", "").strip()
+    if custom:
+        return Path(custom)
+    if os.name == "nt":
+        base_dir = Path(os.getenv("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    else:
+        base_dir = Path(os.getenv("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return base_dir / "VideoConfusionReview" / "config.json"
+
+
+def _load_user_config() -> dict:
+    # 单元测试期默认不读取宿主机的用户本地配置，除非显式通过 VCR_CONFIG_FILE 指定
+    if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv("VCR_CONFIG_FILE"):
+        return {}
+    path = user_config_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_user_config(
+    api_base: str,
+    api_key: str,
+    model: str,
+    vision: bool,
+    keep_existing_key: bool = False,
+) -> dict:
+    existing = _load_user_config()
+    eff_key = existing.get("api_key", "") if (keep_existing_key and not api_key.strip()) else api_key.strip()
+    payload = {
+        "api_base": api_base.strip().rstrip("/"),
+        "api_key": eff_key,
+        "model": model.strip(),
+        "vision": bool(vision),
+    }
+    path = user_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    cfg = Settings.read()
+    return {
+        "api_base": cfg.base,
+        "model": cfg.model,
+        "vision": cfg.vision,
+        "has_key": bool(cfg.key),
+        "configured": not cfg.message,
+        "message": cfg.message,
+    }
 
 
 @dataclass(frozen=True)
@@ -57,12 +121,13 @@ class Settings:
 
     @classmethod
     def read(cls) -> Settings:
-        return cls(
-            os.getenv("VCR_LLM_API_BASE", "").strip().rstrip("/"),
-            os.getenv("VCR_LLM_API_KEY", "").strip(),
-            os.getenv("VCR_LLM_MODEL", "").strip(),
-            os.getenv("VCR_LLM_VISION", "").lower() in {"true", "1", "yes"},
-        )
+        file_cfg = _load_user_config()
+        base = os.getenv("VCR_LLM_API_BASE", "").strip() or str(file_cfg.get("api_base") or "").strip()
+        key = os.getenv("VCR_LLM_API_KEY", "").strip() or str(file_cfg.get("api_key") or "").strip()
+        model = os.getenv("VCR_LLM_MODEL", "").strip() or str(file_cfg.get("model") or "").strip()
+        env_vis = os.getenv("VCR_LLM_VISION", "").strip().lower()
+        vision = (env_vis in {"true", "1", "yes"}) if env_vis else bool(file_cfg.get("vision", False))
+        return cls(base.rstrip("/"), key, model, vision)
 
     @property
     def receiver(self) -> str:

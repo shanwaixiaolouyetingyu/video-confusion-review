@@ -15,8 +15,8 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse
 import uvicorn
 
-# 支持在 PyCharm 中直接运行 backend/main.py
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+# 支持在 PyCharm 与 PyInstaller 打包环境中定位资源根目录
+PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -294,7 +294,14 @@ def health_check() -> dict:
 
 @app.get("/api/model/info")
 def get_model_info(session_id: Optional[str] = None) -> dict:
-    import torch
+    try:
+        import torch
+
+        cuda_ok = bool(torch.cuda.is_available())
+        gpu_name = torch.cuda.get_device_name(0) if cuda_ok else None
+    except (ImportError, OSError):
+        cuda_ok = False
+        gpu_name = None
 
     return {
         "teacher_arch": "TwoStreamConfusionTeacherNet (ConvNeXt-Tiny + 4L-ST-GAT + MS-TCN + 3L-Transformer)",
@@ -306,8 +313,8 @@ def get_model_info(session_id: Optional[str] = None) -> dict:
         "student_ready": STUDENT_CKPT_PATH.exists(),
         "student_onnx_path": str(STUDENT_ONNX_PATH),
         "student_onnx_ready": STUDENT_ONNX_PATH.exists(),
-        "cuda_available": torch.cuda.is_available(),
-        "gpu_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+        "cuda_available": cuda_ok,
+        "gpu_name": gpu_name,
         "online_adapter_weights": session_mgr.adapter_parameters(session_id),
     }
 
@@ -320,6 +327,44 @@ def serve_test_player() -> FileResponse:
 @app.get("/demo")
 def serve_demo_showcase() -> FileResponse:
     return FileResponse(PROJECT_ROOT / "demo_showcase.html", media_type="text/html")
+
+
+@app.get("/settings")
+def serve_settings_page() -> FileResponse:
+    return FileResponse(PROJECT_ROOT / "settings.html", media_type="text/html")
+
+
+@app.get("/api/settings")
+def get_local_settings(request: Request) -> dict:
+    origin = request.headers.get("origin")
+    if origin and origin not in LOCAL_ORIGINS:
+        raise explain.reject(403, "forbidden", "仅允许从本机设置页访问。")
+    cfg = explain.Settings.read()
+    return {
+        "api_base": cfg.base,
+        "model": cfg.model,
+        "vision": cfg.vision,
+        "has_key": bool(cfg.key),
+        "configured": not cfg.message,
+        "message": cfg.message,
+        "config_path": str(explain.user_config_path()),
+    }
+
+
+@app.post("/api/settings")
+async def save_local_settings(request: Request) -> dict:
+    origin = request.headers.get("origin")
+    if origin and origin not in LOCAL_ORIGINS:
+        raise explain.reject(403, "forbidden", "仅允许从本机设置页修改配置。")
+    body = await request.json()
+    saved = explain.save_user_config(
+        api_base=str(body.get("api_base") or ""),
+        api_key=str(body.get("api_key") or ""),
+        model=str(body.get("model") or ""),
+        vision=bool(body.get("vision", False)),
+        keep_existing_key=bool(body.get("keep_existing_key", False)),
+    )
+    return {"ok": True, **saved}
 
 
 @app.get("/test_lecture.webm")

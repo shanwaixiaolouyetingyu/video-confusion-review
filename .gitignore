@@ -1,15 +1,21 @@
 # Python virtual environment & bytecode
 .venv/
+.venv-lite/
 venv/
+build/
+dist/
+*.spec
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
 
-# Datasets & large trained PyTorch/ONNX weights
+# Datasets & large trained PyTorch weights (keep compact 9.5MB distilled ONNX student model)
 data/
 backend/checkpoints/*.pt
 backend/checkpoints/*.onnx
+!backend/checkpoints/student_distilled.onnx
+.venv-lite-mac/
 
 # IDE local workspace state
 .idea/workspace.xml

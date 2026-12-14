@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>学习困惑感知助手 · 本机设置</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0b1120; color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      padding: 28px 18px;
+    }
+    .box {
+      max-width: 640px; margin: 0 auto; background: #111827;
+      border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 14px; padding: 22px 24px;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    h1 { font-size: 18px; font-weight: 700; }
+    .sub { font-size: 12.5px; color: #94a3b8; line-height: 1.5; }
+    label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: #cbd5e1; }
+    input[type="text"], input[type="password"] {
+      background: #090f1d; color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 8px; padding: 9px 11px; font-size: 13px;
+    }
+    .check-row { flex-direction: row; align-items: center; gap: 8px; cursor: pointer; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .btn {
+      background: linear-gradient(135deg, #0284c7, #2563eb); color: #fff; border: none;
+      border-radius: 9px; padding: 9px 16px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .btn.secondary { background: #1e293b; border: 1px solid rgba(148, 163, 184, 0.28); text-decoration: none; }
+    .status {
+      font-size: 12px; padding: 9px 11px; border-radius: 8px;
+      background: rgba(30, 41, 59, 0.8); color: #cbd5e1; line-height: 1.45;
+    }
+    .status.ok { background: rgba(16, 185, 129, 0.16); color: #34d399; }
+    .hint { font-size: 11.5px; color: #64748b; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>端侧学习困惑感知助手 · 本机 AI 讲解设置</h1>
+    <div class="sub">
+      所有摄像头视觉推理均在本地内存完成，绝不上传人脸图像。此处配置仅保存在本机用户目录，用于扩展端按需调用兼容 OpenAI Chat Completions 的课程讲解模型。
+    </div>
+
+    <div id="status-box" class="status">正在读取当前配置...</div>
+
+    <label>
+      API 地址（HTTPS 或本机地址，例如 https://api.deepseek.com/v1）
+      <input id="api-base" type="text" placeholder="https://api.example.com/v1" />
+    </label>
+
+    <label>
+      API Key（留空且已有密钥时保持原密钥不变）
+      <input id="api-key" type="password" placeholder="sk-..." autocomplete="off" />
+    </label>
+
+    <label>
+      模型名称（例如 deepseek-chat / gpt-4o-mini / qwen-plus）
+      <input id="model" type="text" placeholder="deepseek-chat" />
+    </label>
+
+    <label class="check-row">
+      <input id="vision" type="checkbox" />
+      <span>当前模型支持视觉（启用课中单帧课件画面预览上传）</span>
+    </label>
+
+    <div class="row">
+      <button id="btn-save" class="btn">保存配置（立即生效）</button>
+      <a class="btn secondary" href="/demo">打开答辩演示台</a>
+      <a class="btn secondary" href="/player">打开联调测试页</a>
+    </div>
+
+    <div id="path-hint" class="hint">
+      Chrome 扩展安装方式：打开 chrome://extensions → 开启右上角「开发者模式」→ 点击「加载已解压的扩展程序」→ 选择本程序同目录下的 extension 文件夹。
+    </div>
+  </div>
+
+  <script>
+    const statusBox = document.getElementById("status-box");
+    const baseEl = document.getElementById("api-base");
+    const keyEl = document.getElementById("api-key");
+    const modelEl = document.getElementById("model");
+    const visEl = document.getElementById("vision");
+    const pathHint = document.getElementById("path-hint");
+    let hadKey = false;
+
+    async function loadSettings() {
+      const r = await fetch("/api/settings");
+      const d = await r.json();
+      baseEl.value = d.api_base || "";
+      modelEl.value = d.model || "";
+      visEl.checked = Boolean(d.vision);
+      hadKey = Boolean(d.has_key);
+      if (d.configured) {
+        statusBox.textContent = `AI 讲解已就绪 · 模型：${d.model} · 密钥已保存（本机隐藏显示）`;
+        statusBox.className = "status ok";
+      } else {
+        statusBox.textContent = d.message || "尚未配置 AI 讲解（本地视觉感知与 Top-2 回看不受影响）";
+        statusBox.className = "status";
+      }
+      if (d.config_path) {
+        pathHint.textContent = `本地配置文件：${d.config_path}。Chrome 扩展请加载同目录下的 extension 文件夹。`;
+      }
+    }
+
+    document.getElementById("btn-save").addEventListener("click", async () => {
+      const r = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          api_base: baseEl.value,
+          api_key: keyEl.value,
+          model: modelEl.value,
+          vision: visEl.checked,
+          keep_existing_key: hadKey && !keyEl.value.trim()
+        })
+      });
+      const d = await r.json();
+      keyEl.value = "";
+      hadKey = Boolean(d.has_key);
+      if (d.configured) {
+        statusBox.textContent = `配置已保存并立即生效 · 模型：${d.model}`;
+        statusBox.className = "status ok";
+      } else {
+        statusBox.textContent = d.message || "配置已保存，但尚未完整填写 API 地址、密钥和模型名。";
+        statusBox.className = "status";
+      }
+    });
+
+    loadSettings();
+  </script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+name: Build Lightweight Desktop Packages
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'backend/**'
+      - 'extension/**'
+      - 'tray_app.py'
+      - 'demo_showcase.html'
+      - 'settings.html'
+      - 'test_player.html'
+      - 'build_mac_package.sh'
+      - '.github/workflows/build-release.yml'
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build macOS .app bundle (PyTorch-free + ONNX)
+        run: |
+          chmod +x build_mac_package.sh
+          ./build_mac_package.sh
+
+      - name: Zip macOS package
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent VideoConfusionReview-macOS VideoConfusionReview-macOS.zip
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoConfusionReview-macOS
+          path: dist/VideoConfusionReview-macOS.zip
+          retention-days: 30
