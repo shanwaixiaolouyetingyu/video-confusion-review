@@ -15,6 +15,7 @@ class GlareCleanResult:
     cleaned_bgr: np.ndarray
     glare_ratio: float
     illumination_score: float
+    face_luma_norm: float = 0.0
 
 
 def remove_specular_glare_and_clahe(
@@ -27,7 +28,7 @@ def remove_specular_glare_and_clahe(
       1. 利用高亮度 + 低饱和度阈值检测镜片上的屏幕白光反射块 (Specular Highlight Mask)；
       2. 使用 cv2.inpaint 快速行进算法修复反光斑，消除反光滑动造成的虚假大光流；
       3. 使用 CLAHE 限制对比度自适应直方图均衡增强印堂皱纹、下眼睑与口唇边缘细节；
-      4. 返回反光面积占比 glare_ratio 与面部照度质量分 illumination_score 供 U-GMU 门控使用。
+      4. 返回反光面积占比 glare_ratio 与面部照度质量分 illumination_score 供视觉门控使用。
     """
     if roi_bgr is None or roi_bgr.size == 0:
         empty = np.zeros((64, 128), dtype=np.uint8)
@@ -72,6 +73,7 @@ def remove_specular_glare_and_clahe(
         cleaned_bgr=repaired_bgr,
         glare_ratio=round(glare_ratio, 4),
         illumination_score=round(illumination_score, 4),
+        face_luma_norm=mean_luma / 255.0,
     )
 
 

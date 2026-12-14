@@ -30,7 +30,6 @@ class SegmentDiag:
     short_pause_count: int
     vis_conf: float = 1.0
     gate_alpha: float = 0.5
-    focus_bbox: List[float] | None = None
     has_mouth_or_hand: bool = False
     has_freeze_or_saccade: bool = False
 
@@ -59,11 +58,12 @@ def extract_tab_hidden_intervals(
                 hidden_start_wall = None
         elif ev.event_type == "tab_visible":
             if hidden_start_vt is not None:
-                end_vt = max(hidden_start_vt, ev.video_time)
-                if end_vt == hidden_start_vt and hidden_start_wall is not None:
-                    wall_span = max(0.0, ev.timestamp - hidden_start_wall)
-                    end_vt = hidden_start_vt + wall_span
-                intervals.append((hidden_start_vt, end_vt + 0.5))
+                if ev.video_time > hidden_start_vt:
+                    # 视频在切屏期间继续播放了，屏蔽期间走过的视频时间区间
+                    intervals.append((hidden_start_vt, ev.video_time + 0.5))
+                else:
+                    # 视频在切屏期间处于暂停状态，绝不能把现实等待秒数加到未来播放时间上
+                    intervals.append((hidden_start_vt, hidden_start_vt + 0.5))
                 hidden_start_vt = None
                 hidden_start_wall = None
 
@@ -163,36 +163,38 @@ def build_5s_sliding_windows(
 
 class ConfusionRanker:
     """
-    5 秒滑窗多模态困惑聚合、U-GMU 不确定性动态门控、在线反馈微调与 MMR Top-2 重排器
+    5 秒滑窗多模态困惑聚合、视觉置信度动态门控、在线反馈微调与 MMR Top-2 重排器
     """
 
     def __init__(self, window_sec: float = 5.0) -> None:
         self.window_sec = window_sec
-        self.personal_adapter = OnlinePersonalAdapter(lr=0.06)
 
     @staticmethod
     def _score_segment_cv(
         seg: KnowledgeSegment,
         valid_cv: Sequence[CVMetricPoint],
-    ) -> Tuple[float, float, List[float] | None, bool, bool]:
-        """计算区间内有效视觉困惑分、平均观测质量置信度及命中的难点公式框。"""
+    ) -> Tuple[float, float, bool, bool]:
+        """计算区间内有效视觉困惑分、平均观测质量置信度及辅助线索。"""
         seg_pts = [pt for pt in valid_cv if seg.start_sec <= pt.video_time <= seg.end_sec]
         if not seg_pts:
-            return 0.0, 0.0, None, False, False
+            return 0.0, 0.0, False, False
 
         arr = np.sort(np.array([pt.s_cv_calibrated for pt in seg_pts], dtype=np.float32))
         mean_val = float(np.mean(arr))
-        k_top = max(1, int(math.ceil(len(arr) * 0.20)))
-        top20_val = float(np.mean(arr[-k_top:]))
-        s_cv = float(np.clip(0.45 * mean_val + 0.55 * top20_val, 0.0, 1.0))
+        if len(arr) >= 5:
+            # 取 P75–P95 稳健上分位均值，削弱短暂 1–2 帧噪声毛刺对推荐的劫持
+            lo = int(math.floor(len(arr) * 0.75))
+            hi = max(lo + 1, int(math.ceil(len(arr) * 0.95)))
+            robust_peak = float(np.mean(arr[lo:hi]))
+        else:
+            k_top = max(1, int(math.ceil(len(arr) * 0.20)))
+            robust_peak = float(np.mean(arr[-k_top:]))
+        s_cv = float(np.clip(0.60 * mean_val + 0.40 * robust_peak, 0.0, 1.0))
 
         vis_conf = float(np.mean([pt.vis_confidence for pt in seg_pts]))
-        # 提取最高困惑时刻命中的课件公式包围盒
-        top_pt = max(seg_pts, key=lambda p: p.s_cv_calibrated)
-        focus_bbox = top_pt.focus_bbox
         has_mh = any((p.mouth_press_score > 0.45 or p.hand_on_face_score > 0.45) for p in seg_pts)
         has_fs = any((p.cognitive_freeze_score > 0.55 or p.regressive_saccade_score > 0.45) for p in seg_pts)
-        return s_cv, vis_conf, focus_bbox, has_mh, has_fs
+        return s_cv, vis_conf, has_mh, has_fs
 
     @staticmethod
     def _score_segment_behavior(
@@ -239,6 +241,62 @@ class ConfusionRanker:
         s_beh = float(1.0 - math.exp(-0.92 * raw_points)) if raw_points > 0 else 0.0
         return float(np.clip(s_beh, 0.0, 1.0)), rewind_cnt, speed_drop_cnt, short_pause_cnt
 
+    def _window_cooccurrence_bonus(
+        self,
+        seg: KnowledgeSegment,
+        valid_events: Sequence[BehaviorEvent],
+        valid_cv: Sequence[CVMetricPoint],
+    ) -> float:
+        """
+        5 秒滑窗级跨模态共现协同增益：
+          只有当视觉困惑信号与播放器回拖/降速/短暂停落在同一 5s（或相邻 ±5s）窗口内时，
+          才给予共现协同增益（上限 +0.10），区分“真实卡壳共振”与“段首皱眉+段尾回拖的巧合”。
+        """
+        if not valid_events or not valid_cv:
+            return 0.0
+        span = max(self.window_sec, seg.end_sec - seg.start_sec)
+        n_bins = max(1, int(math.ceil(span / self.window_sec)))
+        cv_bins = [0.0] * n_bins
+        beh_bins = [0.0] * n_bins
+
+        for b in range(n_bins):
+            w_start = seg.start_sec + b * self.window_sec
+            w_end = min(seg.end_sec, w_start + self.window_sec)
+            vals = [pt.s_cv_calibrated for pt in valid_cv if w_start <= pt.video_time <= w_end]
+            if vals:
+                cv_bins[b] = float(np.mean(vals))
+            energy = 0.0
+            for ev in valid_events:
+                if ev.event_type == "rewind" and 5.0 <= abs(ev.delta_sec) <= 45.0:
+                    rw_t = max(0.0, ev.video_time - abs(ev.delta_sec))
+                    if not (ev.video_time < w_start or rw_t > w_end):
+                        energy += 0.55
+                elif w_start <= ev.video_time <= w_end:
+                    if ev.event_type == "speed_drop":
+                        energy += 0.45
+                    elif ev.event_type == "pause" and 3.0 <= ev.duration_sec <= 25.0:
+                        energy += 0.35
+            if energy > 0.0:
+                beh_bins[b] = float(1.0 - math.exp(-energy))
+
+        best_sync = 0.0
+        for b in range(n_bins):
+            if beh_bins[b] < 0.25:
+                continue
+            local_cv = max(cv_bins[max(0, b - 1) : min(n_bins, b + 2)])
+            if local_cv >= 0.35:
+                best_sync = max(best_sync, math.sqrt(local_cv * beh_bins[b]))
+        return round(min(0.10, 0.14 * best_sync), 4)
+
+    def feedback_features(
+        self, segment: KnowledgeSegment, events: Sequence[BehaviorEvent], cv_points: Sequence[CVMetricPoint]
+    ) -> Tuple[np.ndarray, float]:
+        """与排序共用信号过滤和片段聚合，点击本身不计入行为分；同时返回视觉观测置信度。"""
+        valid_events, valid_cv = filter_valid_signals(events, cv_points)
+        s_cv, vis_conf, _, _ = self._score_segment_cv(segment, valid_cv)
+        s_beh = self._score_segment_behavior(segment, valid_events)[0]
+        return np.array([s_cv, s_beh, segment.prior_difficulty], dtype=np.float64), vis_conf
+
     @staticmethod
     def _build_reason(
         diag: SegmentDiag,
@@ -253,7 +311,7 @@ class ConfusionRanker:
             if diag.has_mouth_or_hand:
                 cues_desc.append("抿嘴/托腮思考")
             if diag.has_freeze_or_saccade:
-                cues_desc.append("认知定格与公式回扫")
+                cues_desc.append("定格或视线回移")
             parts.append("、".join(cues_desc[:2]) if cues_desc else "检测到持续困惑微表情")
 
         if mode != "cv_only":
@@ -288,17 +346,19 @@ class ConfusionRanker:
         events: Sequence[BehaviorEvent],
         cv_points: Sequence[CVMetricPoint],
         ablation_mode: AblationMode = "auto",
+        adapter: OnlinePersonalAdapter | None = None,
     ) -> RecommendResponse:
         if not segments:
             return RecommendResponse(session_id=session_id, mode="empty", recommendations=[])
 
         valid_events, valid_cv = filter_valid_signals(events, cv_points)
 
+        adapter = adapter or OnlinePersonalAdapter()
         raw_diags = []
         for seg in segments:
-            s_cv, vis_conf, focus_bbox, has_mh, has_fs = self._score_segment_cv(seg, valid_cv)
+            s_cv, vis_conf, has_mh, has_fs = self._score_segment_cv(seg, valid_cv)
             s_beh, rw_c, sd_c, sp_c = self._score_segment_behavior(seg, valid_events)
-            raw_diags.append((seg, s_cv, s_beh, rw_c, sd_c, sp_c, vis_conf, focus_bbox, has_mh, has_fs))
+            raw_diags.append((seg, s_cv, s_beh, rw_c, sd_c, sp_c, vis_conf, has_mh, has_fs))
 
         max_cv = max((d[1] for d in raw_diags), default=0.0)
         max_beh = max((d[2] for d in raw_diags), default=0.0)
@@ -319,13 +379,18 @@ class ConfusionRanker:
                 resolved_mode = "multimodal"
 
         diags: List[SegmentDiag] = []
-        for seg, s_cv, s_beh, rw_c, sd_c, sp_c, vis_conf, focus_bbox, has_mh, has_fs in raw_diags:
+        for seg, s_cv, s_beh, rw_c, sd_c, sp_c, vis_conf, has_mh, has_fs in raw_diags:
             prior = seg.prior_difficulty
             gate_alpha = 0.50
             if resolved_mode == "cold_start_prior":
                 score = 0.88 * prior + 0.12 * s_cv
             elif resolved_mode == "behavior_only":
-                score = prior if max_beh < 1e-4 else (0.80 * s_beh + 0.20 * prior)
+                if ablation_mode == "auto":
+                    # 无摄像头时只在行为和先验之间归一化，保留显式消融模式的固定系数。
+                    _, w_beh, w_prior = adapter.weights
+                    score = (w_beh * s_beh + w_prior * prior) / (w_beh + w_prior) + adapter.bias
+                else:
+                    score = prior if max_beh < 1e-4 else (0.80 * s_beh + 0.20 * prior)
                 s_cv = 0.0 if ablation_mode == "behavior_only" else s_cv
                 gate_alpha = 0.0
             elif resolved_mode == "cv_only":
@@ -336,13 +401,14 @@ class ConfusionRanker:
                 if max_cv < 1e-4 and max_beh < 1e-4:
                     score = prior
                 else:
-                    gaze_align = 0.85 if focus_bbox is not None else 0.35
-                    score, gate_alpha = self.personal_adapter.score(
+                    score, gate_alpha = adapter.score(
                         s_cv=s_cv,
                         s_beh=s_beh,
-                        gaze_formula_align=gaze_align,
                         prior_diff=prior,
                         vis_confidence=vis_conf if has_cv else 0.0,
+                    )
+                    score = float(
+                        np.clip(score + self._window_cooccurrence_bonus(seg, valid_events, valid_cv), 0.0, 1.0)
                     )
 
             diags.append(
@@ -356,7 +422,6 @@ class ConfusionRanker:
                     short_pause_count=sp_c,
                     vis_conf=round(vis_conf, 4),
                     gate_alpha=gate_alpha,
-                    focus_bbox=focus_bbox,
                     has_mouth_or_hand=has_mh,
                     has_freeze_or_saccade=has_fs,
                 )
@@ -417,8 +482,6 @@ class ConfusionRanker:
                     prior_difficulty=seg.prior_difficulty,
                     reason=self._build_reason(diag, resolved_mode, linked_with_top1=linked),
                     gate_alpha=diag.gate_alpha,
-                    focus_bbox=diag.focus_bbox,
-                    focus_category="formula" if diag.focus_bbox else None,
                 )
             )
 

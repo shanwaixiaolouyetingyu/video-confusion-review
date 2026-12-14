@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import sys
 import threading
 import time
@@ -19,7 +20,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.cv_engine.gaze_and_screen import GazeScreenMapper, PupilLuminanceDeconfounder, SlideBox
+from backend.cv_engine.gaze_and_screen import GazeScreenMapper, PupilLuminanceDeconfounder
 from backend.cv_engine.holistic_cues import AnatomicalNodeExtractor
 from backend.cv_engine.optical_flow import (
     FarnebackMicroFlowAnalyzer,
@@ -36,6 +37,7 @@ MODEL_URL = (
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "backend" / "models" / "face_landmarker.task"
 TEACHER_CKPT_PATH = PROJECT_ROOT / "backend" / "checkpoints" / "best_teacher_42m.pt"
 STUDENT_CKPT_PATH = PROJECT_ROOT / "backend" / "checkpoints" / "best_student_distilled.pt"
+STUDENT_ONNX_PATH = PROJECT_ROOT / "backend" / "checkpoints" / "student_distilled.onnx"
 
 CANONICAL_FACE_3D = np.array(
     [
@@ -66,6 +68,64 @@ def calibrated_sigmoid(z: float, deadzone: float = 0.68, slope: float = 1.65) ->
     return float(np.clip((val - base) / max(1e-6, 1.0 - base), 0.0, 1.0))
 
 
+def fuse_visual_signals(
+    au_cal: float,
+    flow_cal: float,
+    mouth_press: float,
+    reg_saccade: float,
+    forward_lean: float,
+    hand_on_face: float,
+    roll_deg: float,
+    is_away: bool,
+    speech_artifact: bool,
+    vis_conf: float,
+    dl_out: Optional[Tuple[float, float]] = None,
+) -> Tuple[float, float, float]:
+    """
+    抗弱信号误报的实时视觉融合：
+      1. 眉眼光流受 AU 交叉佐证门控 flow_gated = min(flow_cal, 1.2 * au_cal)，防止画面闪烁/噪点单点冲高；
+      2. 物理底座采用加权综合 P = 0.65*AU + 0.20*flow_gated + 0.15*Mouth；
+         无屏幕亮度联动时的瞳孔残差与认知冻结仅作为 7 节点 ST-GAT 特征输入，启发式托腮增益封顶 <= 0.03；
+      3. 深度学习模型按综合视觉质量置信度 q_vis 双向加权融合 S_inst = q_vis*S_DL + (1-q_vis)*S_physics，
+         移除 0.92*S_physics 单向托底，使四态解耦模型能够真正否决物理规则误报。
+    """
+    posture_boost = 0.0
+    if not is_away:
+        if 10.0 <= abs(roll_deg) <= 24.0:
+            posture_boost += 0.05
+        eff_hand = max(0.0, hand_on_face - 0.35)
+        posture_boost += 0.06 * forward_lean + min(0.03, 0.05 * eff_hand)
+
+    flow_gated = min(flow_cal, 1.25 * au_cal)
+    # 眉眼上脸通道与口唇下脸通道互补融合（单独皱眉或单独抿嘴都能自然响应，不再强求同时做）
+    upper_face = 0.78 * au_cal + 0.22 * flow_gated
+    primary_micro = max(upper_face, 0.90 * mouth_press) + 0.12 * min(upper_face, mouth_press)
+    physics_score = float(
+        np.clip(
+            primary_micro
+            + 0.08 * reg_saccade
+            + posture_boost,
+            0.0,
+            1.0,
+        )
+    )
+    if speech_artifact:
+        physics_score *= 0.25
+
+    if dl_out is not None:
+        dl_prob, dl_qual = dl_out
+        eff_qual = float(np.clip(0.5 * vis_conf + 0.5 * dl_qual, 0.0, 1.0))
+        # 平衡 9 秒级深度模型与敏捷物理底座：高画质下 DL 占 ~45%，既能否决持续误报，也不压死自然皱眉响应
+        dl_weight = float(np.clip(0.55 * eff_qual, 0.10, 0.48))
+        inst_score = float(np.clip(dl_weight * dl_prob + (1.0 - dl_weight) * physics_score, 0.0, 1.0))
+        fused_conf = round(eff_qual, 4)
+    else:
+        inst_score = physics_score
+        fused_conf = round(vis_conf, 4)
+
+    return inst_score, fused_conf, posture_boost
+
+
 @dataclass
 class FrameDebugInfo:
     calibrating: bool
@@ -91,6 +151,8 @@ class PersonalBaselineCalibrator:
 
     def reset(self) -> None:
         self._start_ts: Optional[float] = None
+        self._last_sample_ts: Optional[float] = None
+        self._valid_sec = 0.0
         self._au_samples: List[float] = []
         self._flow_samples: List[float] = []
         self._iod_samples: List[float] = []
@@ -114,26 +176,34 @@ class PersonalBaselineCalibrator:
             self._start_ts = wall_ts
 
         elapsed = max(0.0, wall_ts - self._start_ts)
-        progress = float(np.clip(elapsed / max(1e-3, self.duration_sec), 0.0, 1.0))
-        remaining = max(0.0, self.duration_sec - elapsed)
-
-        if elapsed <= self.duration_sec:
-            # 跳过物理摄像头冷启动前 1.0s 自动曝光拉升瞬态，防止暗帧污染基线
-            warmup_skip = 1.0 if self.duration_sec >= 5.0 else 0.0
-            if valid_neutral_frame and elapsed >= warmup_skip:
+        if not self._finalized:
+            # 同时要求经过校准窗口和足够的有效观测，避免空镜头锁定默认值。
+            warmup = 1.0 if self.duration_sec >= 5.0 else 0.0
+            required = min(5.0, max(0.001, self.duration_sec - warmup))
+            if valid_neutral_frame and elapsed >= warmup:
+                if self._last_sample_ts is not None:
+                    self._valid_sec += min(0.25, max(0.0, wall_ts - self._last_sample_ts))
+                self._last_sample_ts = wall_ts
                 self._au_samples.append(au_raw)
                 self._flow_samples.append(flow_raw)
                 if iod > 15.0:
                     self._iod_samples.append(iod)
                 self._recompute_stats()
-            return True, progress, remaining
+            else:
+                self._last_sample_ts = None
 
-        if not self._finalized:
-            self._recompute_stats()
+            progress = min(elapsed / max(0.001, self.duration_sec),
+                           self._valid_sec / required, len(self._au_samples) / 5.0)
+            if progress < 1.0:
+                remaining = max(self.duration_sec - elapsed, required - self._valid_sec, 0.0)
+                return True, min(progress, 0.99), remaining
             self._finalized = True
-        elif valid_neutral_frame and au_raw <= self.mu_au + 1.8 * self.sigma_au:
-            # 慢速视角基线自适应：消除校准时抬头看右上角弹窗、校准后低头看视频中心造成的静态视角偏移
-            self.mu_au = 0.985 * self.mu_au + 0.015 * au_raw
+        elif valid_neutral_frame:
+            # 慢速视角与环境光基线自适应：防止校准后低头或灯光微变导致静态基线漂移
+            if au_raw <= self.mu_au + 1.8 * self.sigma_au:
+                self.mu_au = 0.985 * self.mu_au + 0.015 * au_raw
+            if flow_raw <= self.mu_flow + 1.8 * self.sigma_flow:
+                self.mu_flow = 0.985 * self.mu_flow + 0.015 * flow_raw
 
         return False, 1.0, 0.0
 
@@ -159,115 +229,186 @@ class PersonalBaselineCalibrator:
 
 
 class DeepConfusionRuntime:
-    """
-    深度学习困惑判别运行时（支持 RTX 4080 42M Teacher 直跑 / CPU 3.8M Student 蒸馏版自动切换）：
-      - 维护最近 12 帧去反光光学应变张量图与 7 分区节点序列；
-      - 在前 15 秒自动累积 512-d 个体隐空间中性原型向量 h_neutral 用于隐层去偏；
-      - 每隔 4 帧（约 7.5 Hz）执行一次混合精度序列推理，保证前端窗口稳定 30 FPS 丝滑采集。
-    """
+    """按 DAiSEE 训练时间尺度 (~0.75s/帧, 12 帧覆盖 ~9s) 采样更新全脸应变图和 7 分区节点序列，支持 ONNX / PyTorch 推理。"""
+
+    SAMPLE_INTERVAL_SEC = 0.75
+    MAX_SAMPLE_GAP_SEC = 4.0
+    MIN_SAMPLES = 4
+    TEACHER_FREE_BYTES = 4 * 1024**3
 
     def __init__(self, seq_len: int = 12) -> None:
         self.seq_len = seq_len
         self.available = False
         self.mode_name = "MultiCue-Physics"
         self._model = None
+        self._onnx_session = None
         self._device = None
         self._img_buf: Deque[np.ndarray] = deque(maxlen=seq_len)
         self._node_buf: Deque[np.ndarray] = deque(maxlen=seq_len)
-        self._proto_samples: Deque[object] = deque(maxlen=40)
         self._calib_probs: Deque[float] = deque(maxlen=40)
         self._neutral_prob_base: float = 0.22
-        self._neutral_proto = None
-        self._frame_step = 0
-        self._last_prob: float = 0.12
-        self._last_qual: float = 0.9
+        self.reset_motion()
 
         self._try_load_checkpoint()
 
+    def _try_load_onnx(self, onnx_path: Path) -> bool:
+        if not onnx_path.is_file():
+            return False
+        try:
+            import onnxruntime as ort
+
+            providers = ["CPUExecutionProvider"]
+            if "CUDAExecutionProvider" in ort.get_available_providers():
+                providers.insert(0, "CUDAExecutionProvider")
+            sess = ort.InferenceSession(str(onnx_path), providers=providers)
+            active_prov = sess.get_providers()[0] if sess.get_providers() else "CPUExecutionProvider"
+            dev_tag = "CUDA" if "CUDA" in active_prov else "CPU"
+            self._onnx_session = sess
+            self.mode_name = f"2.54M-Student-ONNX({dev_tag})"
+            self.available = True
+            return True
+        except Exception as exc:
+            print(f"[WARN] 2.54M-Student-ONNX 加载失败，尝试备用模型 ({type(exc).__name__})", file=sys.stderr)
+            return False
+
     def _try_load_checkpoint(self) -> None:
+        preference = os.getenv("VCR_MODEL_PREFER", "").strip().lower()
+        onnx_candidate = STUDENT_CKPT_PATH.with_name(STUDENT_ONNX_PATH.name)
+
+        if preference == "onnx" and self._try_load_onnx(onnx_candidate):
+            return
+
         try:
             import torch
             from backend.dl_models.confusion_net import (
                 LightweightConfusionStudentNet,
                 TwoStreamConfusionTeacherNet,
             )
+        except (ImportError, OSError):
+            # 无 PyTorch 环境时直接回退至轻量化 ONNX 蒸馏学生网
+            self._try_load_onnx(onnx_candidate)
+            return
 
-            use_cuda = torch.cuda.is_available()
-            if use_cuda and TEACHER_CKPT_PATH.exists():
-                self._device = torch.device("cuda")
-                net = TwoStreamConfusionTeacherNet(pretrained_backbone=False)
-                ckpt = torch.load(TEACHER_CKPT_PATH, map_location=self._device, weights_only=False)
-                net.load_state_dict(ckpt["model_state"], strict=True)
-                net.eval().to(self._device)
-                self._model = net
-                self.available = True
-                self.mode_name = f"42M-Teacher(CUDA)"
-            elif STUDENT_CKPT_PATH.exists():
-                self._device = torch.device("cuda" if use_cuda else "cpu")
-                net = LightweightConfusionStudentNet(pretrained_backbone=False)
-                ckpt = torch.load(STUDENT_CKPT_PATH, map_location=self._device, weights_only=False)
-                net.load_state_dict(ckpt["model_state"], strict=True)
-                net.eval().to(self._device)
-                self._model = net
-                self.available = True
-                self.mode_name = f"3.8M-Student({self._device.type.upper()})"
-            elif TEACHER_CKPT_PATH.exists():
-                self._device = torch.device("cpu")
-                net = TwoStreamConfusionTeacherNet(pretrained_backbone=False)
-                ckpt = torch.load(TEACHER_CKPT_PATH, map_location="cpu", weights_only=False)
-                net.load_state_dict(ckpt["model_state"], strict=True)
-                net.eval()
-                self._model = net
-                self.available = True
-                self.mode_name = "42M-Teacher(CPU)"
-        except Exception:
-            self.available = False
+        use_cuda = torch.cuda.is_available()
+        if preference not in ("student", "teacher"):
+            try:
+                enough_memory = use_cuda and torch.cuda.mem_get_info()[0] >= self.TEACHER_FREE_BYTES
+            except (RuntimeError, OSError):
+                enough_memory = False
+            preference = "teacher" if enough_memory else "student"
 
-    def reset(self) -> None:
+        # CPU / 低显存模式下优先使用导出好的 ONNX 蒸馏学生网（推理更快、内存更低）
+        if preference == "student" and not use_cuda and self._try_load_onnx(onnx_candidate):
+            return
+
+        self._device = torch.device("cuda" if use_cuda else "cpu")
+        choices = [
+            (STUDENT_CKPT_PATH, LightweightConfusionStudentNet, "2.54M-Student"),
+            (TEACHER_CKPT_PATH, TwoStreamConfusionTeacherNet, "43.44M-Teacher"),
+        ]
+        if preference == "teacher":
+            choices.reverse()
+        for path, network, name in choices:
+            if not path.is_file():
+                continue
+            try:
+                # 先在 CPU 反序列化，避免在显存里同时持有权重字典和推理模型。
+                params = torch.load(path, map_location="cpu", weights_only=True)["model_state"]
+                net = network(pretrained_backbone=False)
+                net.load_state_dict(params, strict=True)
+                self._model = net.eval().to(self._device)
+                self.mode_name = f"{name}({self._device.type.upper()})"
+                self.available = True
+                return
+            except Exception as exc:
+                print(f"[WARN] {name} 加载失败，尝试备用模型 ({type(exc).__name__})", file=sys.stderr)
+
+        # PyTorch 权重缺失或加载失败时兜底尝试 ONNX 蒸馏学生网
+        self._try_load_onnx(onnx_candidate)
+
+    def reset_motion(self) -> None:
+        """跟踪中断时只清理时序数据，保留校准好的中性基线。"""
         self._img_buf.clear()
         self._node_buf.clear()
-        self._proto_samples.clear()
+        self._prev_gray: Optional[np.ndarray] = None
+        self._last_sample_ts: Optional[float] = None
+        self._suppress_motion = False
+        self._has_inference = False
+        self._last_prob = 0.12
+        self._last_qual = 0.9
+
+    def reset(self) -> None:
+        self.reset_motion()
         self._calib_probs.clear()
         self._neutral_prob_base = 0.22
-        self._neutral_proto = None
-        self._frame_step = 0
-        self._last_prob = 0.12
 
     def step(
         self,
-        strain_rgb: np.ndarray,
+        face_gray: np.ndarray,
         node_feats: np.ndarray,
         calibrating: bool,
+        wall_ts: Optional[float] = None,
+        suppress_motion: bool = False,
     ) -> Optional[Tuple[float, float]]:
-        if not self.available or self._model is None:
+        if not self.available or (self._model is None and self._onnx_session is None):
             return None
 
-        import torch
+        now = time.monotonic() if wall_ts is None else float(wall_ts)
+        self._suppress_motion |= suppress_motion
 
+        if self._last_sample_ts is None:
+            self._prev_gray = face_gray
+            self._last_sample_ts = now
+            return (self._last_prob, self._last_qual) if self._has_inference else None
+
+        elapsed = now - self._last_sample_ts
+        if elapsed < 0.0 or elapsed > self.MAX_SAMPLE_GAP_SEC:
+            self._prev_gray = face_gray
+            self._last_sample_ts = now
+            self._suppress_motion = False
+            return (self._last_prob, self._last_qual) if self._has_inference else None
+
+        if elapsed < self.SAMPLE_INTERVAL_SEC - 1e-6:
+            return (self._last_prob, self._last_qual) if self._has_inference else None
+
+        # 按与 DAiSEE 训练一致的时间间隔 (~0.75s) 采样光学应变与 7 节点特征
+        strain_rgb, _ = compute_optical_strain_rgb(self._prev_gray, face_gray, out_size=(224, 224))
+        self._prev_gray = face_gray
+        self._last_sample_ts = now
+        if self._suppress_motion:
+            strain_rgb //= 4
+            self._suppress_motion = False
         self._img_buf.append(strain_rgb.transpose(2, 0, 1))
         self._node_buf.append(node_feats)
-        self._frame_step += 1
-
-        if len(self._img_buf) < 4 or (self._frame_step % 4 != 0):
-            return self._last_prob, self._last_qual
+        if len(self._img_buf) < self.MIN_SAMPLES:
+            return (self._last_prob, self._last_qual) if self._has_inference else None
 
         imgs_np = np.stack(list(self._img_buf), axis=0).astype(np.float32) / 255.0
         nodes_np = np.stack(list(self._node_buf), axis=0).astype(np.float32)
 
-        imgs_t = torch.from_numpy(imgs_np).unsqueeze(0).to(self._device)
-        nodes_t = torch.from_numpy(nodes_np).unsqueeze(0).to(self._device)
+        if self._onnx_session is not None:
+            outputs = self._onnx_session.run(
+                ["confusion_prob", "vis_quality"],
+                {
+                    "strain_imgs": imgs_np[np.newaxis, ...],
+                    "node_feats": nodes_np[np.newaxis, ...],
+                },
+            )
+            raw_prob = float(np.asarray(outputs[0]).reshape(-1)[0])
+            raw_qual = float(np.asarray(outputs[1]).reshape(-1)[0])
+        else:
+            import torch
 
-        with torch.no_grad():
-            with torch.amp.autocast(device_type=self._device.type, enabled=(self._device.type == "cuda")):
-                if calibrating:
-                    out_raw = self._model(imgs_t, nodes_t, neutral_prototype=None)
-                    self._proto_samples.append(out_raw["clip_feat"].detach())
-                    self._neutral_proto = torch.stack(list(self._proto_samples), dim=0).mean(dim=0)
-                    out = self._model(imgs_t, nodes_t, neutral_prototype=self._neutral_proto) if self._neutral_proto is not None else out_raw
-                else:
-                    out = self._model(imgs_t, nodes_t, neutral_prototype=self._neutral_proto)
+            imgs_t = torch.from_numpy(imgs_np).unsqueeze(0).to(self._device)
+            nodes_t = torch.from_numpy(nodes_np).unsqueeze(0).to(self._device)
 
-        raw_prob = float(out["confusion_prob"].item())
+            # 与训练分布保持一致 (neutral_prototype=None)，避免不同特征空间错位减法
+            with torch.inference_mode():
+                with torch.amp.autocast(device_type=self._device.type, enabled=(self._device.type == "cuda")):
+                    out = self._model(imgs_t, nodes_t, neutral_prototype=None)
+            raw_prob = float(out["confusion_prob"].item())
+            raw_qual = float(out["vis_quality"].item())
+
         if calibrating:
             self._calib_probs.append(raw_prob)
             if len(self._calib_probs) >= 3:
@@ -278,8 +419,9 @@ class DeepConfusionRuntime:
             delta_p = raw_prob - self._neutral_prob_base
             cal_prob = float(np.clip(0.12 + (1.45 * delta_p if delta_p >= 0 else 0.55 * delta_p), 0.04, 1.0))
 
+        self._has_inference = True
         self._last_prob = cal_prob
-        self._last_qual = float(out["vis_quality"].item())
+        self._last_qual = float(np.clip(raw_qual, 0.05, 1.0))
         return self._last_prob, self._last_qual
 
 
@@ -287,7 +429,7 @@ class WebcamConfusionEngine:
     """
     端侧 30 FPS 多部位抗反光与深度学习困惑判别引擎（纯内存运行，严禁保存或上传任何原始人脸帧）：
       - 镜片屏幕反光掩码修复 + CLAHE 增强 + 0.4–4.0Hz 微动作带通放大
-      - 7 解剖部位特征（前倾、托腮、眉心、抿嘴、认知冻结、公式回扫、屏幕亮度解耦瞳孔残差）
+      - 7 解剖部位特征（前倾、托腮、眉心、抿嘴、认知冻结、视线回扫、屏幕亮度解耦瞳孔残差）
       - 自动加载已训练的 ~42M 双流四态对比解耦网络权重（若存在），并与物理多线索平滑协同
     """
 
@@ -309,7 +451,6 @@ class WebcamConfusionEngine:
         self._pupil_dec = PupilLuminanceDeconfounder()
         self._dl_runtime = DeepConfusionRuntime(seq_len=12)
 
-        self._prev_face_gray_224: Optional[np.ndarray] = None
         self._smooth_crop_box: Optional[np.ndarray] = None
         self._prev_yaw_pitch: Optional[Tuple[float, float]] = None
         self._last_mp_ts_ms: int = 0
@@ -319,8 +460,9 @@ class WebcamConfusionEngine:
 
         self._smooth_buf: Deque[Tuple[float, float]] = deque(maxlen=120)
         self._ema_scv: float = 0.10
+        self._persistence_sec: float = 0.0
         self._fps_timestamps: Deque[float] = deque(maxlen=45)
-        self._active_slide_boxes: List[SlideBox] = []
+
 
     def _ensure_model_file(self) -> Path:
         if self.model_path.exists() and self.model_path.stat().st_size > 100_000:
@@ -347,12 +489,9 @@ class WebcamConfusionEngine:
         self,
         wall_ts: float,
         screen_luma: Optional[float] = None,
-        slide_boxes: Optional[List[SlideBox]] = None,
     ) -> None:
         if screen_luma is not None:
             self._pupil_dec.update_screen_luma(wall_ts, screen_luma)
-        if slide_boxes is not None:
-            self._active_slide_boxes = list(slide_boxes)
 
     def reset_session(self) -> None:
         self._flow_analyzer.reset()
@@ -361,7 +500,6 @@ class WebcamConfusionEngine:
         self._gaze_mapper.reset()
         self._pupil_dec.reset()
         self._dl_runtime.reset()
-        self._prev_face_gray_224 = None
         self._smooth_crop_box = None
         self._prev_yaw_pitch = None
         self._prev_wall_ts = None
@@ -369,6 +507,7 @@ class WebcamConfusionEngine:
         self._no_face_dur = 0.0
         self._smooth_buf.clear()
         self._ema_scv = 0.10
+        self._persistence_sec = 0.0
         self._fps_timestamps.clear()
 
     def close(self) -> None:
@@ -471,7 +610,7 @@ class WebcamConfusionEngine:
         if not result.face_landmarks:
             self._no_face_dur += dt
             self._flow_analyzer.reset()
-            self._prev_face_gray_224 = None
+            self._dl_runtime.reset_motion()
             calibrating, cal_prog, cal_rem = self._calibrator.update(now, 0.0, 0.0, 0.0, valid_neutral_frame=False)
             is_away = self._no_face_dur >= 0.30 or len(self._smooth_buf) == 0
             point = CVMetricPoint(
@@ -529,10 +668,6 @@ class WebcamConfusionEngine:
             else cv2.resize(frame_bgr, (224, 224))
         )
         glare_clean = remove_specular_glare_and_clahe(face_crop)
-        strain_rgb_224, _ = compute_optical_strain_rgb(
-            self._prev_face_gray_224, glare_clean.cleaned_gray, out_size=(224, 224)
-        )
-        self._prev_face_gray_224 = glare_clean.cleaned_gray
 
         # 2. 三维头姿 + 3D 虹膜视线屏幕投影 + 屏幕亮度解耦瞳孔残差
         yaw, pitch, roll = self.estimate_head_pose(landmarks_px, w, h)
@@ -543,8 +678,6 @@ class WebcamConfusionEngine:
         self._prev_yaw_pitch = (yaw, pitch)
         # 当用户在视频中心与浏览器右上角插件弹窗之间快速转头/抬眼查看数值 (>15°/s) 时，抑制刚体转头产生的伪光流
         is_glancing_shift = head_rot_speed > 15.0
-        if is_glancing_shift:
-            strain_rgb_224 = (strain_rgb_224.astype(np.float32) * 0.25).astype(np.uint8)
 
         au_raw, suppress_artifact = self.extract_au_features(blendshapes_map, pitch_deg=pitch)
         suppress_artifact = suppress_artifact or is_glancing_shift
@@ -557,9 +690,7 @@ class WebcamConfusionEngine:
         flow_res: OpticalFlowResult = self._flow_analyzer.update(
             roi_clean, timestamp_sec=now, suppress_blink_or_speech=suppress_artifact
         )
-        sx, sy, gaze_away, reg_saccade, matched_box = self._gaze_mapper.map_gaze(
-            landmarks_px, yaw, pitch, now, slide_boxes=self._active_slide_boxes
-        )
+        sx, sy, gaze_away, reg_saccade = self._gaze_mapper.map_gaze(landmarks_px, yaw, pitch, now)
 
         if abs(yaw) > 30.0 or pitch < -25.0:
             self._pose_extreme_dur += dt
@@ -579,7 +710,7 @@ class WebcamConfusionEngine:
             frame_gray_full, landmarks_px, glare_clean.glare_ratio
         )
         pupil_res = self._pupil_dec.compute_residual(
-            p_ratio, p_conf, glare_clean.illumination_score, now, calibrating=calibrating
+            p_ratio, p_conf, glare_clean.face_luma_norm, now, calibrating=calibrating
         )
 
         # 3. 7 节点多部位拓扑特征（含抿嘴、托腮、前倾、认知冻结定格）
@@ -595,33 +726,15 @@ class WebcamConfusionEngine:
             pupil_residual=pupil_res,
         )
 
-        # 4. ~42M 双流对比解耦深度学习推理 + 多线索物理底座融合
-        dl_out = self._dl_runtime.step(strain_rgb_224, cues.node_features, calibrating=calibrating)
-        au_cal, flow_cal = self._calibrator.calibrate_scores(au_raw, flow_res.raw_score)
-
-        posture_boost = 0.0
-        if not is_away:
-            if 10.0 <= abs(roll) <= 24.0:
-                posture_boost += 0.05
-            # 仅当托腮/前倾/定格显著超过静息噪声门限时才叠加姿态增益
-            eff_hand = max(0.0, cues.hand_on_face - 0.35)
-            eff_freeze = max(0.0, cues.cognitive_freeze - 0.45)
-            posture_boost += 0.07 * cues.forward_lean + 0.14 * eff_hand + 0.08 * eff_freeze
-
-        # 综合多部位物理分数：静坐底噪压在 0.02~0.10，真实皱眉/挑眉/抿嘴突破死区后敏捷拉升至 0.50~0.85+
-        primary_micro = max(au_cal, 0.92 * flow_cal, 0.88 * cues.mouth_press)
-        physics_score = float(
-            np.clip(
-                0.70 * primary_micro
-                + 0.20 * (0.5 * au_cal + 0.5 * flow_cal)
-                + 0.10 * max(cues.mouth_press, reg_saccade, pupil_res)
-                + posture_boost,
-                0.0,
-                1.0,
-            )
+        # 4. 双流对比解耦深度学习推理 (ONNX / PyTorch) + 物理多线索融合
+        dl_out = self._dl_runtime.step(
+            glare_clean.cleaned_gray,
+            cues.node_features,
+            calibrating,
+            wall_ts=now,
+            suppress_motion=is_glancing_shift,
         )
-        if cues.speech_artifact:
-            physics_score *= 0.25
+        au_cal, flow_cal = self._calibrator.calibrate_scores(au_raw, flow_res.raw_score)
 
         vis_conf = float(
             np.clip(
@@ -632,24 +745,38 @@ class WebcamConfusionEngine:
                 1.0,
             )
         )
+        inst_score, vis_conf, posture_boost = fuse_visual_signals(
+            au_cal=au_cal,
+            flow_cal=flow_cal,
+            mouth_press=cues.mouth_press,
+            reg_saccade=reg_saccade,
+            forward_lean=cues.forward_lean,
+            hand_on_face=cues.hand_on_face,
+            roll_deg=roll,
+            is_away=is_away,
+            speech_artifact=cues.speech_artifact,
+            vis_conf=vis_conf,
+            dl_out=dl_out,
+        )
 
-        if dl_out is not None:
-            dl_prob, dl_qual = dl_out
-            blended_dl_phys = 0.42 * dl_prob + 0.58 * physics_score
-            inst_score = float(np.clip(max(blended_dl_phys, 0.92 * physics_score), 0.0, 1.0))
-            vis_conf = round(0.5 * vis_conf + 0.5 * dl_qual, 4)
-        else:
-            inst_score = physics_score
-
-        if is_away:
+        if calibrating or is_away:
+            self._smooth_buf.clear()
             s_cv_final = 0.0
             self._ema_scv = 0.0
+            self._persistence_sec = 0.0
         else:
             if not suppress_artifact and not cues.speech_artifact:
-                self._smooth_buf.append((now, inst_score))
-                # 均衡快攻平放滤波：避免对底噪单向棘轮锁高，同时保证真实微表情 ~0.4s 响应、放松后 ~1.2s 回落至绿区
-                alpha = 0.28 if inst_score >= self._ema_scv else 0.18
-                self._ema_scv = (1.0 - alpha) * self._ema_scv + alpha * inst_score
+                # 时序状态持续累积器：一闪而过的抖动不放大，自然轻中度困惑持续 1.2s~5.0s 平滑累进增益，放松后快速回落
+                if inst_score >= 0.34:
+                    self._persistence_sec = min(10.0, self._persistence_sec + dt)
+                elif inst_score < 0.28:
+                    self._persistence_sec = max(0.0, self._persistence_sec - 2.2 * dt)
+                persistence_gain = 0.22 * min(1.0, max(0.0, (self._persistence_sec - 1.2) / 3.8))
+                state_score = float(np.clip(inst_score + persistence_gain, 0.0, 1.0))
+
+                self._smooth_buf.append((now, state_score))
+                alpha = 0.30 if state_score >= self._ema_scv else 0.18
+                self._ema_scv = (1.0 - alpha) * self._ema_scv + alpha * state_score
             cutoff = now - min(1.5, self.smooth_window_sec)
             while self._smooth_buf and self._smooth_buf[0][0] < cutoff:
                 self._smooth_buf.popleft()
@@ -677,7 +804,6 @@ class WebcamConfusionEngine:
             vis_confidence=round(vis_conf, 4),
             gaze_x=sx,
             gaze_y=sy,
-            focus_bbox=list(matched_box.bbox_norm) if matched_box else None,
         )
         debug = FrameDebugInfo(
             calibrating=calibrating,
@@ -719,7 +845,7 @@ class WebcamTrackerService:
         self._base_wall_ts: float = 0.0
         self._is_playing: bool = True
         self._playback_rate: float = 1.0
-        self._screen_luma: float = 0.5
+        self._screen_luma: Optional[float] = None
 
     def warmup_async(self) -> None:
         """后台预热 MediaPipe 与 42M CUDA 模型及 cuDNN 算子，使浏览器插件开关秒级响应且丝滑推进校准。"""
@@ -729,10 +855,11 @@ class WebcamTrackerService:
                     if self._cached_engine is None:
                         eng = WebcamConfusionEngine()
                         if eng._dl_runtime.available:
-                            dummy_img = np.zeros((224, 224, 3), dtype=np.uint8)
+                            dummy_img = np.zeros((224, 224), dtype=np.uint8)
                             dummy_nodes = np.zeros((7, 16), dtype=np.float32)
-                            for _ in range(4):
-                                eng._dl_runtime.step(dummy_img, dummy_nodes, calibrating=True)
+                            step_dt = DeepConfusionRuntime.SAMPLE_INTERVAL_SEC + 0.05
+                            for k in range(DeepConfusionRuntime.MIN_SAMPLES + 1):
+                                eng._dl_runtime.step(dummy_img, dummy_nodes, calibrating=True, wall_ts=k * step_dt)
                             eng.reset_session()
                         self._cached_engine = eng
             except Exception as exc:
@@ -749,22 +876,23 @@ class WebcamTrackerService:
         session_id: Optional[str] = None,
     ) -> None:
         with self._lock:
-            if session_id:
+            if session_id and session_id != self._session_id:
                 self._session_id = session_id
+                self._latest_point = None
+                self._points_count = 0
             self._base_video_time = max(0.0, float(video_time))
             self._base_wall_ts = time.monotonic()
             self._is_playing = bool(is_playing)
             self._playback_rate = max(0.25, float(playback_rate))
-            if screen_luma is not None:
-                self._screen_luma = float(np.clip(screen_luma, 0.0, 1.0))
+            self._screen_luma = screen_luma
 
-    def _current_video_time_and_luma(self) -> Tuple[float, float]:
+    def _current_video_time_and_luma(self) -> Tuple[float, Optional[float], Optional[str]]:
         with self._lock:
-            luma = self._screen_luma
+            luma = self._screen_luma if time.monotonic() - self._base_wall_ts <= 3.0 else None
             if not self._is_playing:
-                return self._base_video_time, luma
+                return self._base_video_time, luma, self._session_id
             elapsed = max(0.0, time.monotonic() - self._base_wall_ts)
-            return self._base_video_time + elapsed * self._playback_rate, luma
+            return self._base_video_time + elapsed * self._playback_rate, luma, self._session_id
 
     def start(
         self,
@@ -778,6 +906,7 @@ class WebcamTrackerService:
         self._stop_event.clear()
         with self._lock:
             self._session_id = session_id
+            self._screen_luma = None
             self._running = True
             self._calibrating = True
             self._calibration_progress = 0.0
@@ -880,14 +1009,16 @@ class WebcamTrackerService:
                         self._running = False
                     break
 
-                v_time, s_luma = self._current_video_time_and_luma()
+                v_time, s_luma, sampled_sid = self._current_video_time_and_luma()
                 engine.update_screen_context(t0, screen_luma=s_luma)
                 point, debug = engine.process_frame(frame, video_time=v_time, wall_ts=t0)
                 del frame
 
-                emit_now = (t0 - last_emit_ts) >= 0.20
+                emit_now = not debug.calibrating and (t0 - last_emit_ts) >= 0.20
                 with self._lock:
-                    active_sid = self._session_id or session_id
+                    if sampled_sid != self._session_id:
+                        continue  # 推理期间切换了课程，丢弃旧时间轴上的帧。
+                    active_sid = sampled_sid or session_id
                     self._calibrating = debug.calibrating
                     self._calibration_progress = debug.calibration_progress
                     self._fps = debug.fps
@@ -911,6 +1042,8 @@ class WebcamTrackerService:
         finally:
             if cap is not None:
                 cap.release()
+            if engine is not None:
+                engine.reset_session()
 
 
 def draw_demo_hud(frame_bgr: np.ndarray, debug: FrameDebugInfo) -> np.ndarray:

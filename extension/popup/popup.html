@@ -6,8 +6,8 @@
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      width: 344px;
-      padding: 15px;
+      width: 356px;
+      padding: 14px;
       background: #0f172a;
       color: #f1f5f9;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -16,7 +16,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 12px;
+      margin-bottom: 11px;
     }
     .brand {
       font-size: 14px;
@@ -52,13 +52,14 @@
       gap: 8px;
     }
     .label-main {
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
     }
     .label-sub {
       font-size: 11px;
       color: #94a3b8;
       margin-top: 2px;
+      line-height: 1.35;
     }
     .switch {
       position: relative;
@@ -93,8 +94,8 @@
     input:checked + .slider:before {
       transform: translateX(19px);
     }
-    .calib-box {
-      margin-top: 10px;
+    .section-divider {
+      margin-top: 9px;
       padding-top: 9px;
       border-top: 1px solid rgba(148, 163, 184, 0.12);
     }
@@ -109,14 +110,26 @@
       height: 100%;
       width: 0%;
       background: linear-gradient(90deg, #38bdf8, #34d399);
-      transition: width 0.3s ease;
+      transition: width 0.25s ease;
+    }
+    .trend-wrap {
+      margin-top: 8px;
+      background: rgba(15, 23, 42, 0.55);
+      border-radius: 8px;
+      padding: 6px 8px;
+    }
+    .trend-svg {
+      width: 100%;
+      height: 28px;
+      display: block;
+      margin-top: 4px;
     }
     .metrics-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 7px;
-      margin-top: 9px;
-      font-size: 11.5px;
+      gap: 6px;
+      margin-top: 8px;
+      font-size: 11px;
     }
     .metric-item {
       background: rgba(15, 23, 42, 0.55);
@@ -129,11 +142,22 @@
       color: #f8fafc;
       float: right;
     }
+    details.detail-fold {
+      margin-top: 8px;
+      font-size: 11px;
+      color: #94a3b8;
+    }
+    details.detail-fold summary {
+      cursor: pointer;
+      user-select: none;
+      color: #7dd3fc;
+      padding: 2px 0;
+    }
     .btn-primary {
       width: 100%;
       border: none;
       border-radius: 10px;
-      padding: 10px 12px;
+      padding: 9px 12px;
       font-size: 13px;
       font-weight: 600;
       color: #ffffff;
@@ -143,22 +167,8 @@
     }
     .btn-primary:hover { opacity: 0.93; }
     .btn-primary:active { transform: scale(0.99); }
-    .btn-tutor {
-      width: 100%;
-      margin-top: 7px;
-      border: 1px solid rgba(58, 217, 172, 0.38);
-      border-radius: 10px;
-      padding: 8px 12px;
-      font-size: 12.5px;
-      font-weight: 600;
-      color: #6ee7b7;
-      background: rgba(16, 185, 129, 0.10);
-      cursor: pointer;
-      transition: background 0.15s;
-    }
-    .btn-tutor:hover { background: rgba(16, 185, 129, 0.18); }
     .rec-list {
-      margin-top: 10px;
+      margin-top: 9px;
       display: flex;
       flex-direction: column;
       gap: 7px;
@@ -178,7 +188,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 600;
     }
     .rec-time {
@@ -196,10 +206,10 @@
       color: #94a3b8;
     }
     .footer-note {
-      margin-top: 9px;
-      font-size: 10.5px;
+      margin-top: 8px;
+      font-size: 10px;
+      line-height: 1.4;
       color: #64748b;
-      text-align: center;
     }
   </style>
 </head>
@@ -213,7 +223,7 @@
     <div class="row">
       <div>
         <div class="label-main">30 FPS 端侧摄像头感知</div>
-        <div class="label-sub">眉眼微表情光流 + AU + 头姿离席过滤</div>
+        <div class="label-sub">本地内存实时特征提取 · 零原始人脸帧落盘</div>
       </div>
       <label class="switch">
         <input type="checkbox" id="cv-toggle" />
@@ -221,37 +231,72 @@
       </label>
     </div>
 
-    <div class="calib-box">
+    <div class="section-divider">
       <div class="row" style="font-size: 11.5px;">
-        <span id="calib-label" style="color: #cbd5e1;">个人中性基线校准 (15s)</span>
-        <span id="calib-pct" style="color: #38bdf8; font-weight: 600;">未启动</span>
-      </div>
-      <div class="progress-track">
-        <div id="calib-bar" class="progress-fill"></div>
-      </div>
-
-      <div class="row" style="font-size: 11.5px; margin-top: 9px;">
-        <span style="color: #cbd5e1;">实时困惑强度</span>
-        <span id="scv-state" style="color: #34d399; font-weight: 600;">专注平稳</span>
+        <span style="color: #cbd5e1;">实时视觉信号分数</span>
+        <span id="scv-state" style="color: #34d399; font-weight: 600;">未启动</span>
       </div>
       <div class="progress-track">
         <div id="scv-bar" class="progress-fill" style="width: 0%; transition: width 0.16s linear, background 0.2s;"></div>
       </div>
 
+      <div class="trend-wrap">
+        <div class="row" style="font-size: 11px; color: #94a3b8;">
+          <span>最近 60 秒视觉趋势</span>
+          <span id="m-trend">暂无数据</span>
+        </div>
+        <svg class="trend-svg" viewBox="0 0 120 28" preserveAspectRatio="none">
+          <polyline id="trend-line" fill="none" stroke="#38bdf8" stroke-width="1.8" points="" />
+        </svg>
+      </div>
+
       <div class="metrics-grid">
-        <div class="metric-item">困惑度 S_cv <span id="m-scv" class="metric-val">0.00</span></div>
-        <div class="metric-item">光流 / AU <span id="m-flow-au" class="metric-val">0.00 / 0.00</span></div>
-        <div class="metric-item">在席状态 <span id="m-away" class="metric-val">--</span></div>
+        <div class="metric-item">视觉信号 <span id="m-scv" class="metric-val">暂无数据</span></div>
+        <div class="metric-item">暂停 / 回退 <span id="m-beh-counts" class="metric-val">暂无数据</span></div>
+        <div class="metric-item">当前倍速 <span id="m-rate" class="metric-val">暂无数据</span></div>
         <div class="metric-item">挂载视频 <span id="m-video" class="metric-val">未检测</span></div>
       </div>
+
+      <details class="detail-fold">
+        <summary>展开查看微表情、视线与校准明细</summary>
+        <div class="row" style="font-size: 11px; margin-top: 6px;">
+          <span id="calib-label" style="color: #cbd5e1;">个人中性基线校准 (15s)</span>
+          <span id="calib-pct" style="color: #38bdf8; font-weight: 600;">未启动</span>
+        </div>
+        <div class="progress-track">
+          <div id="calib-bar" class="progress-fill"></div>
+        </div>
+        <div class="metrics-grid">
+          <div class="metric-item">微表情/AU <span id="m-flow-au" class="metric-val">暂无数据</span></div>
+          <div class="metric-item">抿嘴强度 <span id="m-mouth" class="metric-val">暂无数据</span></div>
+          <div class="metric-item">视线回移 <span id="m-saccade" class="metric-val">暂无数据</span></div>
+          <div class="metric-item">可见度 <span id="m-vis" class="metric-val">暂无数据</span></div>
+          <div class="metric-item">帧率 <span id="m-fps" class="metric-val">暂无数据</span></div>
+          <div class="metric-item">在席状态 <span id="m-away" class="metric-val">暂无数据</span></div>
+        </div>
+      </details>
     </div>
   </div>
 
-  <button id="btn-recommend" class="btn-primary">生成本节 Top-2 复习建议</button>
-  <button id="btn-open-tutor" class="btn-tutor">✦ 打开 AI 困惑截帧伴学助教台</button>
+  <div class="panel">
+    <div class="row">
+      <div>
+        <div class="label-main">本节课后自动讲解缺失片段</div>
+        <div id="auto-explain-desc" class="label-sub">默认关闭；仅授权本节课程与当前模型发送字幕</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="auto-explain-toggle" />
+        <span class="slider"></span>
+      </label>
+    </div>
+  </div>
+
+  <button id="btn-recommend" class="btn-primary">生成本节 Top-2 复习报告</button>
   <div id="rec-container" class="rec-list"></div>
 
-  <div class="footer-note">所有视觉推理仅在本地内存完成 · 严禁保存任何原始人脸帧</div>
+  <div class="footer-note">
+    区分说明：实时视觉分数反映局部表情动作强度，课后综合排序分融合行为与先验难度，均不代表“未理解概率”。外部讲解仅上传经确认的课程字幕或提问，绝不上传任何人脸图像或面部指标。
+  </div>
 
   <script src="popup.js"></script>
 </body>

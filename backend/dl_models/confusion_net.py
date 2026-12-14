@@ -258,6 +258,7 @@ class TwoStreamConfusionTeacherNet(nn.Module):
 
         return {
             "clip_feat": clip_feat,
+            "fused_feat": fused.mean(dim=1),
             "seq_feat": seq_out,
             "ordinal_logits": clip_ord_logits,
             "frame_conf_probs": frame_probs,
@@ -271,7 +272,7 @@ class TwoStreamConfusionTeacherNet(nn.Module):
 
 class LightweightConfusionStudentNet(nn.Module):
     """
-    轻量级 ~3.8M 参数蒸馏学生网 (Student Network)：
+    轻量级 ~2.54M 参数蒸馏学生网 (Student Network)：
       由 42M 教师网络通过特征蒸馏 + 有序响应蒸馏指导训练，供无独显核显轻薄本 30FPS CPU 运行。
     """
 
@@ -322,6 +323,7 @@ class LightweightConfusionStudentNet(nn.Module):
 
         return {
             "clip_feat": clip_feat,
+            "fused_feat": fused.mean(dim=1),
             "seq_feat": seq_out,
             "ordinal_logits": ord_logits,
             "frame_conf_probs": frame_probs,

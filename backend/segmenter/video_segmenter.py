@@ -5,7 +5,7 @@ import math
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -228,46 +228,6 @@ def compute_grayscale_ssim(img_a: np.ndarray, img_b: np.ndarray) -> float:
     return float(np.clip(np.mean(ssim_map), -1.0, 1.0))
 
 
-def detect_slide_changes_from_video(
-    video_path: str,
-    sample_interval_sec: float = 2.0,
-    ssim_threshold: float = 0.82,
-    min_gap_sec: float = 35.0,
-) -> List[SlideChangeCue]:
-    """低频采样本地课程视频帧，通过 SSIM 骤降检测课件翻页切点。"""
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        return []
-
-    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-    step_frames = max(1, int(round(fps * sample_interval_sec)))
-    prev_thumb: Optional[np.ndarray] = None
-    last_cut_sec = -999.0
-    changes: List[SlideChangeCue] = []
-
-    frame_idx = 0
-    try:
-        while True:
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                break
-            if frame_idx % step_frames == 0:
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                thumb = cv2.resize(gray, (160, 90), interpolation=cv2.INTER_AREA)
-                t_sec = frame_idx / fps
-                if prev_thumb is not None:
-                    ssim_val = compute_grayscale_ssim(prev_thumb, thumb)
-                    if ssim_val < ssim_threshold and (t_sec - last_cut_sec) >= min_gap_sec:
-                        changes.append(SlideChangeCue(video_time=round(t_sec, 2), ssim_score=round(ssim_val, 4)))
-                        last_cut_sec = t_sec
-                prev_thumb = thumb
-            frame_idx += 1
-    finally:
-        cap.release()
-
-    return changes
-
-
 def _char_ngrams(text: str, n: int = 2) -> Counter:
     cleaned = re.sub(r"[\s，。！？、；：“”‘’（）()\[\].,!?;:\-]", "", text.lower())
     if len(cleaned) < n:
@@ -310,13 +270,53 @@ def _extract_title(text_block: str, fallback_idx: int) -> str:
     return f"核心知识点 {fallback_idx:02d}"
 
 
-def _estimate_prior_difficulty(text_block: str, duration_sec: float) -> float:
+_FILLER_RE = re.compile(
+    r"(今天|我们|继续|大家|这里|那里|一遍|好的|这个|那个|就是|然后|所以|那么|一下|可以|看到|其实|来看|再看|这页|内容)"
+)
+
+
+def _estimate_prior_difficulty(
+    text_block: str,
+    duration_sec: float,
+    seen_ngrams: Optional[set[str]] = None,
+) -> float:
+    """
+    跨学科通用信息密度与新概念涌现率难度估计：
+      先过滤常见课堂口语填充词，再结合新词涌现率 (novelty)、实质内容密度、科学缩略词与公式符号密度，
+      不再依赖硬编码计算机词汇，对数学、生物、经管、医学、英语等任意学科有效。
+    """
     if not text_block.strip() or duration_sec <= 0:
         return 0.55
+    content_text = _FILLER_RE.sub("", text_block)
+    content_clean = re.sub(r"[\s，。！？、；：“”‘’（）()\[\].,!?;:\-]", "", content_text)
+    curr_ng = _char_ngrams(content_text, n=2)
+    total_ng = sum(curr_ng.values())
+    unique_ng = len(curr_ng)
+
+    # 1. 实质内容有效率与词汇多样性（过滤口水话后有效字符占比）
+    raw_clean_len = max(1, len(re.sub(r"[\s，。！？、；：“”‘’（）()\[\].,!?;:\-]", "", text_block)))
+    substantive_ratio = len(content_clean) / raw_clean_len
+    ttr = (unique_ng / max(1, total_ng)) if total_ng >= 4 else 0.35
+    # 2. 相对前文的新概念涌现率（受实质内容占比加权，避免空洞口语拿到满分新颖度）
+    if seen_ngrams and unique_ng > 0:
+        novel_ratio = (sum(1 for k in curr_ng if k not in seen_ngrams) / unique_ng) * substantive_ratio
+    else:
+        novel_ratio = 0.55 * substantive_ratio
+    # 3. 实质语速密度、跨学科专业缩略词 (ATP/DNA/GDP/SQL/CNN 等) 与公式符号密度
+    content_cps = len(content_clean) / max(10.0, duration_sec)
+    acronym_hits = len(set(re.findall(r"\b[A-Z]{2,}[0-9]*\b", text_block)))
+    formula_hits = len(re.findall(r"[=+\-*/^∑∫σμλ×÷<>≤≥]|[a-zA-Z]_[a-zA-Z0-9]", text_block))
     term_hits = sum(1 for t in TECH_TERMS if t in text_block)
-    chars_per_sec = len(text_block) / max(10.0, duration_sec)
-    formula_hits = len(re.findall(r"[=+\-*/^∑∫σμλ×÷]|[a-zA-Z]_[a-zA-Z0-9]", text_block))
-    raw = 0.42 + 0.06 * min(5, term_hits) + 0.03 * min(4, formula_hits) + 0.03 * min(3.0, chars_per_sec / 4.0)
+
+    raw = (
+        0.32
+        + 0.16 * min(1.0, novel_ratio)
+        + 0.12 * min(1.0, ttr * substantive_ratio)
+        + 0.10 * min(1.0, content_cps / 5.0)
+        + 0.04 * min(4, acronym_hits)
+        + 0.04 * min(4, formula_hits)
+        + 0.02 * min(4, term_hits)
+    )
     return round(float(np.clip(raw, 0.35, 0.92)), 2)
 
 
@@ -328,34 +328,16 @@ class VideoSegmenter:
       3. 句首回溯校准（2–4 秒，防止跳转截断讲解首句）
     """
 
-    def __init__(self) -> None:
-        self._cache: Dict[str, List[KnowledgeSegment]] = {}
-
     def get_or_default(
         self,
         video_url: str,
         video_title: Optional[str] = None,
         duration_sec: Optional[float] = None,
     ) -> List[KnowledgeSegment]:
-        if video_url in self._cache and self._cache[video_url]:
-            cached = self._cache[video_url]
-            # 播放器拿到真实时长后，重新划分之前按估算时长生成的片段。
-            if duration_sec and duration_sec > 0 and duration_sec != cached[-1].end_sec:
-                if all(s.id.startswith("auto_") for s in cached):
-                    segs = build_adaptive_course_segments(video_title, duration_sec)
-                    self.cache_segments(video_url, segs)
-                    return segs
-            return cached
+        # 解析后的分段随 WatchSession 保存和回收，同一网址也可能切换不同课程。
         if is_mock_demo_context(video_url, video_title=video_title, duration_sec=duration_sec):
             return load_mock_course()
-        segs = build_adaptive_course_segments(video_title, duration_sec)
-        if video_url:
-            self.cache_segments(video_url, segs)
-        return segs
-
-    def cache_segments(self, video_url: str, segments: List[KnowledgeSegment]) -> None:
-        if video_url and segments:
-            self._cache[video_url] = segments
+        return build_adaptive_course_segments(video_title, duration_sec)
 
     @staticmethod
     def calibrate_sentence_start(
@@ -389,7 +371,6 @@ class VideoSegmenter:
         self,
         subtitles: Optional[Sequence[SubtitleCue]] = None,
         slide_changes: Optional[Sequence[SlideChangeCue]] = None,
-        video_path: Optional[str] = None,
         backtrack_sec: float = 3.0,
         duration_sec: Optional[float] = None,
         video_url: Optional[str] = None,
@@ -397,19 +378,11 @@ class VideoSegmenter:
     ) -> List[KnowledgeSegment]:
         """根据字幕和/或视觉切页生成校准后的知识点列表。"""
         detected_slides = list(slide_changes or [])
-        if video_path and not detected_slides:
-            detected_slides = detect_slide_changes_from_video(video_path)
 
         cues = sorted(list(subtitles or []), key=lambda c: c.start_sec)
 
         if not cues and not detected_slides:
-            if is_mock_demo_context(video_url, video_title=video_title, duration_sec=duration_sec):
-                segs = load_mock_course()
-            else:
-                segs = build_adaptive_course_segments(video_title, duration_sec)
-            if video_url:
-                self.cache_segments(video_url, segs)
-            return segs
+            return self.get_or_default(video_url or "", video_title, duration_sec)
 
         # 确定总时长
         total_dur = duration_sec or 0.0
@@ -457,6 +430,7 @@ class VideoSegmenter:
 
         segments: List[KnowledgeSegment] = []
         prev_ngrams: List[Tuple[str, Counter]] = []
+        seen_ngrams: set[str] = set()
 
         for idx, raw_start in enumerate(cut_points):
             raw_end = cut_points[idx + 1] if idx + 1 < len(cut_points) else total_dur
@@ -471,10 +445,11 @@ class VideoSegmenter:
             seg_cues = [c for c in cues if raw_start - 0.5 <= c.start_sec < raw_end]
             block_text = " ".join(c.text for c in seg_cues)
             title = _extract_title(block_text, idx + 1) if block_text else f"课程章节 {idx + 1:02d}"
-            prior_diff = _estimate_prior_difficulty(block_text, raw_end - cal_start)
+            prior_diff = _estimate_prior_difficulty(block_text, raw_end - cal_start, seen_ngrams=seen_ngrams)
 
             # 轻量前置依赖推断：若当前段落复现前面段落的核心词，则建立 prereq_ids
             curr_ng = _char_ngrams(block_text)
+            seen_ngrams.update(curr_ng.keys())
             prereqs: List[str] = []
             for prev_id, p_ng in prev_ngrams:
                 if _cosine_sim(curr_ng, p_ng) >= 0.22:
@@ -493,6 +468,4 @@ class VideoSegmenter:
             )
             prev_ngrams.append((seg_id, curr_ng))
 
-        if video_url:
-            self.cache_segments(video_url, segments)
         return segments

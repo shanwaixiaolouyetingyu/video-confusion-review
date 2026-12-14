@@ -64,7 +64,6 @@ class CVMetricPoint(BaseModel):
     vis_confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     gaze_x: float = Field(default=0.5, ge=0.0, le=1.0)
     gaze_y: float = Field(default=0.5, ge=0.0, le=1.0)
-    focus_bbox: Optional[List[float]] = None
 
 
 class SubtitleCue(BaseModel):
@@ -109,6 +108,7 @@ class CVSyncRequest(BaseModel):
     session_id: str
     video_time: float = Field(..., ge=0.0)
     is_playing: bool = True
+    is_foreground: Optional[bool] = None
     playback_rate: float = Field(default=1.0, gt=0.0)
     screen_luma: Optional[float] = Field(default=None, ge=0.0, le=1.0)
 
@@ -125,8 +125,6 @@ class RecommendationItem(BaseModel):
     prior_difficulty: float = Field(..., ge=0.0, le=1.0)
     reason: str
     gate_alpha: float = Field(default=0.5, ge=0.0, le=1.0)
-    focus_bbox: Optional[List[float]] = None
-    focus_category: Optional[str] = None
 
 
 class CVStatusResponse(BaseModel):
@@ -144,6 +142,7 @@ class EventsBatchRequest(BaseModel):
     session_id: Optional[str] = None
     current_video_time: Optional[float] = None
     is_playing: Optional[bool] = None
+    is_foreground: Optional[bool] = None
     playback_rate: Optional[float] = None
     events: List[BehaviorEvent] = Field(default_factory=list)
 
@@ -153,7 +152,6 @@ class SegmentParseRequest(BaseModel):
     video_url: Optional[str] = None
     subtitles: Optional[List[SubtitleCue]] = None
     slide_changes: Optional[List[SlideChangeCue]] = None
-    video_path: Optional[str] = None
     backtrack_sec: float = Field(default=3.0, ge=0.0, le=8.0)
     duration_sec: Optional[float] = None
 
@@ -172,11 +170,3 @@ class RecommendResponse(BaseModel):
     session_id: str
     mode: str
     recommendations: List[RecommendationItem]
-
-
-class ChatProxyRequest(BaseModel):
-    baseUrl: str = ""
-    apiKey: str = ""
-    model: str = ""
-    messages: list = Field(default_factory=list)
-    thinkingDisabled: bool = False

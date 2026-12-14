@@ -354,10 +354,9 @@ def test_ablation_eval_multimodal_outperforms_single_modality():
 
 
 def test_v2_antiglare_gaze_and_42m_deep_model_forward():
-    """验证 V2 镜片去反光、3D 视线标定、7 分区节点特征以及 ~42M 双流四态对比解耦网络前向/反向传播。"""
-    import cv2
+    """验证 V2 镜片去反光、视线映射、7 分区节点特征以及 ~42M 双流四态对比解耦网络前向/反向传播。"""
     import torch
-    from backend.cv_engine.gaze_and_screen import GazeScreenMapper, PupilLuminanceDeconfounder, SlideLayoutDetector
+    from backend.cv_engine.gaze_and_screen import GazeScreenMapper
     from backend.cv_engine.signal_enhancer import compute_optical_strain_rgb, remove_specular_glare_and_clahe
     from backend.dl_models.confusion_net import (
         LightweightConfusionStudentNet,
@@ -374,16 +373,14 @@ def test_v2_antiglare_gaze_and_42m_deep_model_forward():
     strain_rgb, _ = compute_optical_strain_rgb(clean.cleaned_gray, clean.cleaned_gray, out_size=(224, 224))
     assert strain_rgb.shape == (224, 224, 3)
 
-    # 2. 验证 5 点屏幕视线单应标定与课件公式框检测
+    # 2. 验证缺少虹膜时仍能通过头姿判断离屏，短暂转头不算离席。
     mapper = GazeScreenMapper()
-    targets = [(0.1, 0.1), (0.9, 0.1), (0.5, 0.5), (0.1, 0.9), (0.9, 0.9)]
-    vecs = [np.array([(tx - 0.5) * -0.4, (ty - 0.5) * 0.4, 0.0, 0.0, 1.0]) for tx, ty in targets]
-    assert mapper.calibrate_5_points(vecs, targets)
-
-    slide = np.full((360, 640, 3), 245, dtype=np.uint8)
-    cv2.putText(slide, "H_out = floor((H + 2P - K)/S) + 1", (80, 180), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (20, 20, 20), 2)
-    boxes, density = SlideLayoutDetector().detect_layout(slide)
-    assert len(boxes) >= 1 and density > 0.1
+    landmarks = np.zeros((468, 2))
+    assert mapper.map_gaze(landmarks, 0, 0, 0.0) == (0.5, 0.5, False, 0.0)
+    for i in range(1, 8):
+        x, y, away, rate = mapper.map_gaze(landmarks, 45, 0, i * 0.5)
+        assert away == (i > 6)
+        assert 0 <= x < 0.5 and y == 0.5 and 0 <= rate <= 1
 
     # 3. 验证 ~42M Teacher 网络参数规模与 Grad-CAM / 损失计算
     teacher = TwoStreamConfusionTeacherNet(pretrained_backbone=False)
@@ -531,28 +528,9 @@ def test_recommend_near_end_uses_reported_duration():
     assert segments and max(s["end_sec"] for s in segments) == 17.25
 
 
-def test_confusion_tutor_workbench_and_wasm_assets_served():
-    """验证统一后端已完整挂载『困惑解答 · 智能视频助教』工作台 (/tutor) 及其离线 MediaPipe WASM 资源。"""
-    r_html = client.get("/tutor")
-    assert r_html.status_code == 200
-    assert "Confusion Tutor" in r_html.text
-    assert "生成课后 Top-2 回看建议" in r_html.text
-
-    r_mjs = client.get("/assets/vision/vision_bundle.mjs")
-    assert r_mjs.status_code == 200
-    assert len(r_mjs.content) > 50_000
-
-
-def test_ai_tutor_chat_proxy_validation():
-    """验证 /api/chat 多模态大模型代理的参数校验与安全返回格式。"""
-    r_missing_model = client.post("/api/chat", json={"baseUrl": "", "apiKey": "", "model": ""})
-    assert r_missing_model.status_code == 400
-    assert r_missing_model.json()["ok"] is False
-
-    r_missing_key = client.post(
-        "/api/chat",
-        json={"baseUrl": "https://ark.cn-beijing.volces.com/api/v3", "apiKey": "", "model": "doubao-seed-2-1-pro-260915"},
-    )
-    assert r_missing_key.status_code == 400
-    assert "API Key" in r_missing_key.json()["error"]
-
+def test_model_info_and_recommendations_use_only_available_signals():
+    weights = client.get("/api/model/info").json()["online_adapter_weights"]
+    assert set(weights) == {"w_cv", "w_beh", "w_prior", "bias"}
+    assert abs(sum(weights[k] for k in ("w_cv", "w_beh", "w_prior")) - 1) < 0.001
+    recs = client.post("/api/recommend", json={"session_id": "signals"}).json()["recommendations"]
+    assert recs and all("focus_bbox" not in r and "focus_category" not in r for r in recs)

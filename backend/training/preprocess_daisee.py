@@ -103,11 +103,11 @@ def _process_one_clip_task(task: Tuple[str, str, int, int, int, int]) -> bool:
                 prev_gray = clean.cleaned_gray
 
                 yaw, pitch, roll = WebcamConfusionEngine.estimate_head_pose(lms, w, h)
-                _, _, _, reg_saccade, _ = gaze_mapper.map_gaze(lms, yaw, pitch, wall_sec)
+                _, _, _, reg_saccade = gaze_mapper.map_gaze(lms, yaw, pitch, wall_sec)
                 p_ratio, p_conf = pupil_dec.estimate_pupil_iris_ratio(
                     cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY), lms, clean.glare_ratio
                 )
-                p_res = pupil_dec.compute_residual(p_ratio, p_conf, clean.illumination_score, wall_sec, calibrating=False)
+                p_res = pupil_dec.compute_residual(p_ratio, p_conf, clean.face_luma_norm, wall_sec, calibrating=False)
 
                 cues = node_extractor.extract(
                     lms,
