@@ -758,6 +758,9 @@ class WebcamConfusionEngine:
             vis_conf=vis_conf,
             dl_out=dl_out,
         )
+        # 低唤醒发呆门控：放空/慢眨眼下垂且无眉口努力时压低困惑分，防止发呆误报
+        if cues.is_zoning_out:
+            inst_score *= 0.35
 
         if calibrating or is_away:
             self._smooth_buf.clear()
@@ -804,6 +807,8 @@ class WebcamConfusionEngine:
             vis_confidence=round(vis_conf, 4),
             gaze_x=sx,
             gaze_y=sy,
+            zoning_out_score=cues.zoning_out_score,
+            is_zoning_out=cues.is_zoning_out,
         )
         debug = FrameDebugInfo(
             calibrating=calibrating,

@@ -152,6 +152,8 @@
           <button id="btn-sim-struggle" class="btn">2. 模拟「图像卷积」回拖 + 降速</button>
           <button id="btn-sim-noise" class="btn">3. 注入切屏 + 45s 长暂停噪声</button>
           <button id="btn-recommend" class="btn primary">4. 生成课后 Top-2 复习报告</button>
+          <button id="btn-sync-group" class="btn">5. 匿名同步至教师群体大屏</button>
+          <a class="btn" href="/teacher" target="_blank" style="text-decoration:none;">打开教师大屏 (/teacher)</a>
         </div>
 
         <div class="formula-note">
@@ -240,7 +242,7 @@
         <div id="event-log" class="log-box">演示台已就绪，等待交互或开启端侧摄像头感知...</div>
       </div>
 
-      <!-- 右下：课后 Top-2 复习建议 -->
+      <!-- 右下：课后 Top-2 复习建议 + 本地遗忘曲线账本 -->
       <div class="card">
         <div class="card-head">
           <div class="card-title"><span class="dot"></span>课后 Top-2 重点复习推荐（句首回溯精准跳回）</div>
@@ -249,6 +251,15 @@
         <div id="rec-cards" class="rec-cards">
           <div style="font-size:12.5px;color:#94a3b8;padding:18px 8px;text-align:center;">
             点击上方「4. 生成课后 Top-2 复习报告」查看多模态融合排序结果，点击卡片可一键跳回知识点讲解句首并触发在线权重更新。
+          </div>
+        </div>
+        <div style="border-top:1px solid rgba(148,163,184,0.16);padding-top:10px;margin-top:4px;display:flex;flex-direction:column;gap:8px;">
+          <div class="card-head">
+            <div class="card-title"><span class="dot" style="background:#a78bfa;"></span>个人薄弱点复习账本（1 / 3 / 7 天遗忘曲线 · 纯本地 SQLite）</div>
+            <span id="ledger-stats" class="pill">0 项待复习</span>
+          </div>
+          <div id="ledger-list" class="rec-cards">
+            <div style="font-size:11.5px;color:#64748b;">点击上方推荐卡片的「加入账本」即可按艾宾浩斯遗忘曲线安排跨日复习。</div>
           </div>
         </div>
       </div>
@@ -465,7 +476,9 @@
       }
       drawWave();
 
-      const phase = pt.is_away ? { label: "离席已过滤", color: "#94a3b8" } : computePhase();
+      const phase = pt.is_away
+        ? { label: "离席已过滤", color: "#94a3b8" }
+        : (pt.is_zoning_out ? { label: "低唤醒发呆（已解耦）", color: "#94a3b8" } : computePhase());
       const pb = document.getElementById("phase-badge");
       pb.textContent = phase.label;
       pb.style.color = phase.color;
@@ -509,14 +522,32 @@
               <span class="time-tag">Top-${idx + 1} · ${item.formatted_time}</span>
               <strong style="font-size:13.5px;">${item.title}</strong>
             </div>
-            <button class="btn primary" style="padding:4px 10px;">跳回句首回看</button>
+            <div style="display:flex;gap:6px;">
+              <button class="btn primary js-jump" style="padding:4px 10px;">跳回句首回看</button>
+              <button class="btn js-save-ledger" style="padding:4px 9px;">加入账本</button>
+            </div>
           </div>
           <div class="rec-reason">${item.reason}</div>
           <div class="rec-meta">
             综合排序分 <strong>${Math.round(item.score * 100)}%</strong> · 视觉 ${Math.round(item.s_cv * 100)}% · 行为 ${Math.round(item.s_beh * 100)}% · 先验 ${Math.round(item.prior_difficulty * 100)}% · 视觉门控 α=${item.gate_alpha}
           </div>
         `;
-        card.querySelector("button").addEventListener("click", async () => {
+        card.querySelector(".js-save-ledger").addEventListener("click", async () => {
+          const rSave = await api("POST", "/api/ledger/record", {
+            course_title: "计算机视觉核心算子精讲",
+            segment_id: item.segment_id,
+            segment_title: item.title,
+            start_sec: item.start_sec,
+            end_sec: item.end_sec,
+            reason: item.reason,
+            summary: ""
+          });
+          if (rSave.ok) {
+            log(`已将「${item.title}」加入本地 1/3/7 天遗忘曲线复习账本`);
+            refreshLedger();
+          }
+        });
+        card.querySelector(".js-jump").addEventListener("click", async () => {
           video.currentTime = Number(item.start_sec);
           video.play().catch(() => {});
           await api("POST", "/api/events", {
@@ -605,6 +636,30 @@
 
     document.getElementById("btn-recommend").addEventListener("click", renderRecommendations);
 
+    document.getElementById("btn-sync-group").addEventListener("click", async () => {
+      const tl = await api("GET", `/api/session/${encodeURIComponent(sessionId)}/timeline`);
+      if (!tl.ok) return;
+      const buckets = (tl.data.windows_5s || []).map((w) => ({
+        start_sec: w.start_sec,
+        end_sec: w.end_sec,
+        engaged: true,
+        confused: (w.s_cv >= 0.45) || (w.s_beh >= 0.35),
+        zoning_out: false,
+        cv_hit: w.s_cv >= 0.45,
+        beh_hit: w.s_beh >= 0.35
+      }));
+      const res = await api("POST", "/api/group/submit", {
+        course_id: "cv101_lecture",
+        course_title: "计算机视觉核心算子精讲",
+        duration_sec: 720,
+        source: "live_client",
+        buckets
+      });
+      if (res.ok) {
+        log(`已匿名上报 ${res.data.accepted_buckets} 个 5s 摘要桶至教师大屏（当前聚合人数 N=${res.data.student_count}，零人脸/零身份）`);
+      }
+    });
+
     setInterval(() => {
       if (cvRunning && !video.paused && !video.ended) {
         api("POST", "/api/cv/sync", {
@@ -617,7 +672,44 @@
       }
     }, 1000);
 
+    async function refreshLedger() {
+      const r = await api("GET", "/api/ledger");
+      if (!r.ok) return;
+      const d = r.data;
+      document.getElementById("ledger-stats").textContent =
+        `共 ${d.total} 项 · 到期 ${d.due_count} · 已掌握 ${d.mastered_count}`;
+      const box = document.getElementById("ledger-list");
+      box.replaceChildren();
+      if (!d.items || !d.items.length) {
+        const empty = document.createElement("div");
+        empty.style.cssText = "font-size:11.5px;color:#64748b;";
+        empty.textContent = "暂无记录：点击上方推荐卡片的「加入账本」即可纳入 1/3/7 天间隔复习。";
+        box.appendChild(empty);
+        return;
+      }
+      d.items.slice(0, 4).forEach((it) => {
+        const row = document.createElement("div");
+        row.className = "rec-card";
+        row.style.padding = "8px 10px";
+        row.innerHTML = `
+          <div class="rec-top">
+            <span style="font-size:12px;"><strong>${it.segment_title}</strong> <span style="color:#94a3b8;">(${it.formatted_time} · ${it.stage_label})</span></span>
+            <button class="btn" style="padding:3px 8px;font-size:11px;">${it.mastered ? "✓ 已掌握" : "完成本轮复习"}</button>
+          </div>
+        `;
+        const b = row.querySelector("button");
+        b.disabled = Boolean(it.mastered);
+        b.addEventListener("click", async () => {
+          await api("POST", `/api/ledger/${it.id}/review`, { passed: true });
+          log(`已完成「${it.segment_title}」本轮间隔复习，遗忘曲线自动推进一步`);
+          refreshLedger();
+        });
+        box.appendChild(row);
+      });
+    }
+
     initSession();
+    refreshLedger();
     setInterval(pollCV, 250);
     setInterval(refreshTimeline, 3000);
   </script>

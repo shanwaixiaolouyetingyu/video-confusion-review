@@ -50,6 +50,8 @@ if (Test-Path "dist\VideoConfusionReview") { Remove-Item -Recurse -Force "dist\V
     --add-data "backend\checkpoints\student_distilled.onnx;backend\checkpoints" `
     --add-data "backend\segmenter\mock_course.json;backend\segmenter" `
     --add-data "demo_showcase.html;." `
+    --add-data "teacher_dashboard.html;." `
+    --add-data "assets;assets" `
     --add-data "test_player.html;." `
     --add-data "settings.html;." `
     --add-data "test_lecture.webm;." `

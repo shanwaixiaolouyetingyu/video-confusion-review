@@ -64,6 +64,8 @@ class CVMetricPoint(BaseModel):
     vis_confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     gaze_x: float = Field(default=0.5, ge=0.0, le=1.0)
     gaze_y: float = Field(default=0.5, ge=0.0, le=1.0)
+    zoning_out_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    is_zoning_out: bool = Field(default=False)
 
 
 class SubtitleCue(BaseModel):

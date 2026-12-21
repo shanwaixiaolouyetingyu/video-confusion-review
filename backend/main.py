@@ -21,6 +21,9 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend import explain
+from backend.group_analytics import GroupAnalyticsManager, GroupSeedRequest, GroupSessionSubmitRequest
+from backend.local_asr import LocalASRRequest, LocalASRService
+from backend.review_ledger import LedgerRecordRequest, LedgerReviewRequest, ReviewLedger
 from backend.cv_engine.webcam_tracker import (
     STUDENT_CKPT_PATH,
     STUDENT_ONNX_PATH,
@@ -225,6 +228,9 @@ class SessionManager:
 segmenter = VideoSegmenter()
 ranker = ConfusionRanker(window_sec=5.0)
 session_mgr = SessionManager()
+group_mgr = GroupAnalyticsManager(PROJECT_ROOT)
+ledger_mgr = ReviewLedger()
+asr_service = LocalASRService(PROJECT_ROOT)
 cv_service = WebcamTrackerService()
 _clock_lock = threading.Lock()
 
@@ -329,6 +335,80 @@ def serve_demo_showcase() -> FileResponse:
     return FileResponse(PROJECT_ROOT / "demo_showcase.html", media_type="text/html")
 
 
+@app.get("/teacher")
+def serve_teacher_dashboard() -> FileResponse:
+    return FileResponse(PROJECT_ROOT / "teacher_dashboard.html", media_type="text/html")
+
+
+@app.post("/api/group/submit")
+def submit_group_anonymous_buckets(req: GroupSessionSubmitRequest) -> dict:
+    return group_mgr.submit_session(req)
+
+
+@app.post("/api/group/seed")
+def seed_group_cohort(req: GroupSeedRequest) -> dict:
+    return group_mgr.seed_cohort(req)
+
+
+@app.get("/api/group/courses")
+def list_group_courses() -> dict:
+    return {"courses": group_mgr.list_courses()}
+
+
+@app.get("/api/group/{course_id}/heatmap")
+def get_group_heatmap(course_id: str) -> dict:
+    return group_mgr.get_heatmap(course_id)
+
+
+@app.post("/api/group/{course_id}/reset")
+def reset_group_course(course_id: str) -> dict:
+    return group_mgr.reset_course(course_id)
+
+
+@app.get("/api/ledger")
+def list_review_ledger() -> dict:
+    return ledger_mgr.list_items()
+
+
+@app.post("/api/ledger/record")
+def record_weakness_item(req: LedgerRecordRequest) -> dict:
+    return {"ok": True, "item": ledger_mgr.record(req)}
+
+
+@app.post("/api/ledger/{entry_id}/review")
+def mark_weakness_reviewed(entry_id: int, req: LedgerReviewRequest) -> dict:
+    item = ledger_mgr.complete_review(entry_id, passed=req.passed)
+    if item is None:
+        raise explain.reject(404, "not_found", "未找到该复习记录。")
+    return {"ok": True, "item": item}
+
+
+@app.delete("/api/ledger/{entry_id}")
+def delete_weakness_item(entry_id: int) -> dict:
+    return {"ok": ledger_mgr.delete_item(entry_id)}
+
+
+@app.get("/api/asr/status")
+def get_local_asr_status() -> dict:
+    return asr_service.status()
+
+
+@app.post("/api/asr/transcribe")
+def transcribe_local_slice(req: LocalASRRequest) -> dict:
+    try:
+        return asr_service.transcribe_slice(req)
+    except RuntimeError:
+        raise explain.reject(
+            503,
+            "asr_not_installed",
+            "未安装 faster-whisper。可在虚拟环境执行 pip install faster-whisper 启用无字幕局部语音转写。",
+        ) from None
+    except FileNotFoundError as exc:
+        raise explain.reject(404, "media_not_found", str(exc)) from None
+    except ValueError as exc:
+        raise explain.reject(422, "invalid_audio", str(exc)) from None
+
+
 @app.get("/settings")
 def serve_settings_page() -> FileResponse:
     return FileResponse(PROJECT_ROOT / "settings.html", media_type="text/html")
@@ -375,6 +455,15 @@ def serve_test_lecture() -> FileResponse:
 @app.get("/extension/overlay.css")
 def serve_overlay_css() -> FileResponse:
     return FileResponse(PROJECT_ROOT / "extension" / "overlay.css", media_type="text/css")
+
+
+@app.get("/assets/{filename}")
+def serve_local_asset(filename: str) -> FileResponse:
+    safe_name = Path(filename).name
+    target = PROJECT_ROOT / "assets" / safe_name
+    if not target.is_file():
+        raise explain.reject(404, "not_found", "资源不存在")
+    return FileResponse(target)
 
 
 @app.post("/api/session/start", response_model=SessionStartResponse)

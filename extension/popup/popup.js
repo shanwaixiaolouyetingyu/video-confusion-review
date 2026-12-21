@@ -266,7 +266,7 @@ async function refreshStatus() {
       mMouth.textContent = fmtMetric(pt.mouth_press_score);
       mSaccade.textContent = fmtMetric(pt.regressive_saccade_score);
       mVis.textContent = fmtMetric(pt.vis_confidence);
-      mAway.textContent = pt.is_away ? "离席过滤" : "专注在席";
+      mAway.textContent = pt.is_away ? "离席过滤" : (pt.is_zoning_out ? "疑似发呆(已解耦)" : "专注在席");
 
       if (!pt.is_away) {
         trendSamples.push({ ts: Date.now(), v: scvVal });

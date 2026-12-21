@@ -53,6 +53,8 @@ rm -rf build/lite-mac dist/VideoConfusionReview-macOS dist/VideoConfusionReview.
   "${ADD_ONNX[@]}" \
   --add-data "backend/segmenter/mock_course.json:backend/segmenter" \
   --add-data "demo_showcase.html:." \
+  --add-data "teacher_dashboard.html:." \
+  --add-data "assets:assets" \
   --add-data "test_player.html:." \
   --add-data "settings.html:." \
   --add-data "test_lecture.webm:." \

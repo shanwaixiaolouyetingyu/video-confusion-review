@@ -80,6 +80,7 @@ def main() -> None:
 
     menu = pystray.Menu(
         pystray.MenuItem("打开答辩演示台 (/demo)", _open("/demo"), default=True),
+        pystray.MenuItem("教师群体难点大屏 (/teacher)", _open("/teacher")),
         pystray.MenuItem("AI 讲解设置 (/settings)", _open("/settings")),
         pystray.MenuItem("联调测试页 (/player)", _open("/player")),
         pystray.Menu.SEPARATOR,

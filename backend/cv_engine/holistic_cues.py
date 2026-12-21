@@ -33,6 +33,8 @@ class HolisticCueSummary:
     forward_lean: float
     hand_on_face: float
     speech_artifact: bool
+    zoning_out_score: float = 0.0
+    is_zoning_out: bool = False
 
 
 class AnatomicalNodeExtractor:
@@ -48,6 +50,7 @@ class AnatomicalNodeExtractor:
     def reset(self) -> None:
         self._bandpass.reset()
         self._motion_hist: Deque[Tuple[float, float, float, float]] = deque(maxlen=120)  # (ts, yaw, pitch, ear)
+        self._droopy_hist: Deque[Tuple[float, float]] = deque(maxlen=360)  # (ts, droopy_flag)
         self._blink_timestamps: Deque[float] = deque(maxlen=30)
         self._prev_blinking: bool = False
         self._last_blink_ts: float = 0.0
@@ -192,6 +195,13 @@ class AnatomicalNodeExtractor:
                 1.0,
             )
         )
+        # PERCLOS 低唤醒眼睑下垂/慢眨眼比例 (12 秒滑窗)
+        is_droopy = 1.0 if (ear_mean < 0.19 or blink_bs > 0.42) else 0.0
+        self._droopy_hist.append((wall_ts, is_droopy))
+        while self._droopy_hist and (wall_ts - self._droopy_hist[0][0]) > 12.0:
+            self._droopy_hist.popleft()
+        perclos = float(np.mean([v for _, v in self._droopy_hist])) if len(self._droopy_hist) >= 8 else 0.0
+
         # 微张发愣 (呆滞微张 0.08~0.20 且无说话韵律)
         dazed_gape = 1.0 if (0.08 <= jaw_open <= 0.22 and cognitive_freeze > 0.4) else 0.0
         asym_mouth = abs(blendshapes.get("mouthSmileLeft", 0.0) - blendshapes.get("mouthSmileRight", 0.0)) + abs(
@@ -201,6 +211,20 @@ class AnatomicalNodeExtractor:
         # 眉心几何间距收缩比
         brow_dist_norm = float(np.linalg.norm(landmarks_px[107] - landmarks_px[336])) / iod
         brow_squeeze = float(np.clip(0.50 * (amp_12[0] + amp_12[1]) * 0.5 + 0.30 * amp_12[2] + 0.20 * max(0.0, 0.42 - brow_dist_norm) * 3.0, 0.0, 1.0))
+
+        # 放空发呆解耦评分（仅在眉口努力低且无视线回扫时触发）
+        low_facial_effort = (brow_squeeze < 0.20) and (mouth_press < 0.20) and (regressive_saccade < 0.08)
+        blank_stare = 1.0 if (cognitive_freeze > 0.72 and low_facial_effort) else 0.0
+        zoning_out_score = float(
+            np.clip(
+                0.55 * min(1.0, perclos / 0.35)
+                + 0.25 * dazed_gape
+                + 0.20 * blank_stare,
+                0.0,
+                1.0,
+            )
+        )
+        is_zoning_out = (zoning_out_score >= 0.58) and low_facial_effort
 
         # 手脸交互（托腮 / 挠头）
         hand_score, chin_rest, temple_touch = self._detect_hand_over_face_heuristic(frame_bgr, landmarks_px, blendshapes)
@@ -241,4 +265,6 @@ class AnatomicalNodeExtractor:
             forward_lean=round(forward_lean, 4),
             hand_on_face=round(hand_score, 4),
             speech_artifact=speech_or_yawn,
+            zoning_out_score=round(zoning_out_score, 4),
+            is_zoning_out=bool(is_zoning_out),
         )
