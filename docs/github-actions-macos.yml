@@ -8,6 +8,8 @@ on:
       - 'extension/**'
       - 'tray_app.py'
       - 'demo_showcase.html'
+      - 'teacher_dashboard.html'
+      - 'assets/**'
       - 'settings.html'
       - 'test_player.html'
       - 'build_mac_package.sh'

@@ -61,7 +61,12 @@ rm -rf build/lite-mac dist/VideoConfusionReview-macOS dist/VideoConfusionReview.
   --add-data "extension/overlay.css:extension" \
   tray_app.py
 
-echo "[4/4] 组装 macOS 发布目录（含 .app + extension 插件 + 使用说明）..."
+echo "[4/4] 注入 macOS 摄像头权限声明并组装发布目录（含 .app + extension 插件 + 使用说明）..."
+PLIST="dist/VideoConfusionReview.app/Contents/Info.plist"
+if [ -f "$PLIST" ] && [ -x /usr/libexec/PlistBuddy ]; then
+  /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 本应用仅在本地内存实时分析学习者专注与困惑状态，绝不保存或上传任何原始画面。" "$PLIST" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Set :NSCameraUsageDescription 本应用仅在本地内存实时分析学习者专注与困惑状态，绝不保存或上传任何原始画面。" "$PLIST"
+fi
 mkdir -p dist/VideoConfusionReview-macOS
 mv dist/VideoConfusionReview.app dist/VideoConfusionReview-macOS/
 cp -R extension dist/VideoConfusionReview-macOS/extension
@@ -71,7 +76,8 @@ Video Confusion Review · macOS 免安装轻量化绿色版
 =================================================
 1. 将本压缩包完整解压后，右键 VideoConfusionReview.app ->「打开」（首次运行需在“系统设置 -> 隐私与安全性”点击仍要打开，并允许摄像头权限）。
 2. 启动后顶部菜单栏会出现蓝色播放图标，点击可打开：
-   - 答辩演示台 (http://127.0.0.1:8765/demo)
+   - 个人端答辩演示台 (http://127.0.0.1:8765/demo)
+   - 教师群体指挥中心 & 单摄多人 MOT (http://127.0.0.1:8765/teacher)
    - AI 讲解可视化设置 (http://127.0.0.1:8765/settings)
 3. 安装 Chrome / Edge 跨站插件：
    - 打开 chrome://extensions -> 开启右上角「开发者模式」

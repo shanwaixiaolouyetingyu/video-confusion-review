@@ -36,7 +36,7 @@ class GroupSessionSubmitRequest(BaseModel):
     course_id: str = Field(..., min_length=1, max_length=96, pattern=r"^[A-Za-z0-9_.-]+$")
     course_title: str = Field(default="计算机视觉核心算子精讲", max_length=160)
     duration_sec: float = Field(default=720.0, gt=0.0, le=18000.0)
-    source: Literal["live_client", "daisee_real", "demo_cohort"] = "live_client"
+    source: Literal["live_client", "daisee_real", "demo_cohort", "classroom_cam"] = "live_client"
     segments: Optional[List[KnowledgeSegment]] = None
     buckets: List[AnonymousBucket] = Field(default_factory=list, max_length=3600)
 
@@ -167,6 +167,51 @@ class GroupAnalyticsManager:
                 "course_id": store.course_id,
                 "student_count": store.submissions,
                 "accepted_buckets": len(seen_bins),
+            }
+
+    def submit_classroom_window(
+        self,
+        course_id: str,
+        start_sec: float,
+        end_sec: float,
+        student_buckets: Sequence[dict],
+        course_title: str = "单摄像头教室多人实时聚合（MOT + 宏观姿态）",
+    ) -> dict:
+        """接收单摄像头教室端每 5 秒窗口的多人匿名状态，直接写入对应时间桶且不重复膨胀总人数。"""
+        with self._lock:
+            store = self._get_or_create_locked(course_id, course_title, max(720.0, end_sec + 30.0), None)
+            n_cur = len(student_buckets)
+            store.submissions = max(store.submissions, n_cur)
+            store.live_clients = max(store.live_clients, n_cur)
+            n_bins = max(1, int(math.ceil(store.duration_sec / self.WINDOW_SEC)))
+            mid = 0.5 * (start_sec + end_sec)
+            idx = min(n_bins - 1, max(0, int(mid // self.WINDOW_SEC)))
+
+            eng_c = conf_c = zone_c = cv_c = beh_c = 0
+            for b in student_buckets:
+                eng = bool(b.get("engaged", True))
+                conf = bool(b.get("confused", False))
+                zone = bool(b.get("zoning_out", False))
+                cv_h = bool(b.get("cv_hit", False))
+                beh_h = bool(b.get("beh_hit", False))
+                if eng:
+                    eng_c += 1
+                if eng and conf and not zone:
+                    conf_c += 1
+                if zone:
+                    zone_c += 1
+                if eng and cv_h and not zone:
+                    cv_c += 1
+                if eng and beh_h and not zone:
+                    beh_c += 1
+
+            store.bin_counts[idx] = [eng_c, conf_c, zone_c, cv_c, beh_c]
+            return {
+                "ok": True,
+                "course_id": store.course_id,
+                "window_idx": idx,
+                "tracked_students": n_cur,
+                "student_count": store.submissions,
             }
 
     def reset_course(self, course_id: str) -> dict:

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
+from pydantic import BaseModel, ConfigDict, Field
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse
 import uvicorn
@@ -21,6 +22,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend import explain
+from backend.cv_engine.classroom_tracker import ClassroomTrackerService
 from backend.group_analytics import GroupAnalyticsManager, GroupSeedRequest, GroupSessionSubmitRequest
 from backend.local_asr import LocalASRRequest, LocalASRService
 from backend.review_ledger import LedgerRecordRequest, LedgerReviewRequest, ReviewLedger
@@ -232,6 +234,7 @@ group_mgr = GroupAnalyticsManager(PROJECT_ROOT)
 ledger_mgr = ReviewLedger()
 asr_service = LocalASRService(PROJECT_ROOT)
 cv_service = WebcamTrackerService()
+classroom_service = ClassroomTrackerService()
 _clock_lock = threading.Lock()
 
 
@@ -239,6 +242,7 @@ _clock_lock = threading.Lock()
 async def _lifespan(_: FastAPI):
     cv_service.warmup_async()
     yield
+    classroom_service.stop()
     cv_service.stop()
 
 
@@ -269,7 +273,7 @@ async def check_origin(request: Request, call_next) -> Response:
 
     if origin and request.method == "OPTIONS":
         response = Response(status_code=204, headers={
-            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
             "Access-Control-Allow-Headers": "Content-Type" + (f", {explain.TOKEN_HEADER}" if paid else ""),
         })
         if request.headers.get("access-control-request-private-network") == "true":
@@ -363,6 +367,55 @@ def get_group_heatmap(course_id: str) -> dict:
 @app.post("/api/group/{course_id}/reset")
 def reset_group_course(course_id: str) -> dict:
     return group_mgr.reset_course(course_id)
+
+
+class ClassroomStartRequest(BaseModel):
+    """单摄像头教室多人接入启动参数（仅本机调用）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    course_id: str = Field(default="cv101_lecture", min_length=1, max_length=96, pattern=r"^[A-Za-z0-9_.-]+$")
+    camera_index: int = Field(default=0, ge=0, le=16)
+    video_path: Optional[str] = Field(default=None, max_length=512)
+    max_faces: int = Field(default=12, ge=1, le=24)
+
+
+@app.post("/api/classroom/start")
+def start_classroom_cam(req: ClassroomStartRequest, request: Request) -> dict:
+    origin = request.headers.get("origin")
+    if origin and origin not in LOCAL_ORIGINS:
+        raise explain.reject(403, "forbidden", "仅允许从本机页面启动教室单摄模式。")
+    if req.video_path:
+        p = Path(req.video_path).expanduser().resolve()
+        if not p.is_file():
+            raise explain.reject(404, "video_not_found", f"教室视频文件不存在: {p}")
+        vpath: Optional[str] = str(p)
+    else:
+        vpath = None
+        # 避免与个人端单摄争抢同一个物理摄像头句柄
+        if cv_service.get_status().running:
+            cv_service.stop()
+
+    def _on_flush(cid: str, w_start: float, w_end: float, buckets: List[dict]) -> None:
+        group_mgr.submit_classroom_window(cid, w_start, w_end, buckets)
+
+    return classroom_service.start(
+        course_id=req.course_id,
+        on_window_flush=_on_flush,
+        camera_index=req.camera_index,
+        video_path=vpath,
+        max_faces=max(1, min(24, req.max_faces)),
+    )
+
+
+@app.post("/api/classroom/stop")
+def stop_classroom_cam() -> dict:
+    return classroom_service.stop()
+
+
+@app.get("/api/classroom/status")
+def get_classroom_cam_status() -> dict:
+    return classroom_service.get_status()
 
 
 @app.get("/api/ledger")
@@ -529,6 +582,8 @@ async def explain_segment(request: Request) -> explain.Explanation:
 
 @app.post("/api/cv/start", response_model=CVStatusResponse)
 def start_cv(req: CVStartRequest) -> CVStatusResponse:
+    if not req.video_path and classroom_service.get_status().get("running"):
+        classroom_service.stop()
     default_segs = segmenter.get_or_default("https://live-course.local/watch")
     # 传入空 video_url，避免覆盖浏览器已创建的真实 B 站/慕课课程 URL 与知识点列表
     session_mgr.get_or_create(req.session_id, "", default_segs)

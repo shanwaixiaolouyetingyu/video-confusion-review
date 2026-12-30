@@ -344,6 +344,7 @@
           <span>持续循环演化</span>
         </label>
         <button id="btn-self-cam" class="btn cam">开启本机实景 HUD (#01)</button>
+        <button id="btn-classroom-cam" class="btn" style="border-color:rgba(168,85,247,0.55);color:#e9d5ff;background:rgba(88,28,135,0.28);">教室单摄多人 (MOT)</button>
       </div>
       <div class="btn-group">
         <button id="btn-seed-daisee" class="btn daisee">载入 DAiSEE 真实队列</button>
@@ -1029,8 +1030,61 @@
       window.print();
     });
 
+    let classroomCamActive = false;
+
+    async function toggleClassroomCam() {
+      const btn = document.getElementById("btn-classroom-cam");
+      if (classroomCamActive) {
+        await api("POST", "/api/classroom/stop");
+        classroomCamActive = false;
+        btn.textContent = "教室单摄多人 (MOT)";
+        btn.style.background = "rgba(88,28,135,0.28)";
+        pushLog("已关闭单摄像头教室多人追踪 (ByteTrack-Lite)", "line-zone");
+        return;
+      }
+      stopLiveDemo();
+      const res = await api("POST", "/api/classroom/start", { course_id: COURSE_ID, camera_index: 0, max_faces: 12 });
+      if (res.last_error) {
+        pushLog(`单摄像头教室启动失败：${res.last_error}`, "line-alert");
+        return;
+      }
+      classroomCamActive = true;
+      btn.textContent = "■ 停止教室单摄 (MOT 运行中)";
+      btn.style.background = "linear-gradient(135deg, #7e22ce, #c026d3)";
+      pushLog(`已启动单摄像头教室多人追踪（${res.backend} · 分辨率自适应近景微表情/远景宏观姿态）`, "line-ok");
+    }
+
+    async function pollClassroomCam() {
+      if (!classroomCamActive) return;
+      try {
+        const st = await api("GET", "/api/classroom/status");
+        if (!st.running) {
+          classroomCamActive = false;
+          const btn = document.getElementById("btn-classroom-cam");
+          btn.textContent = "教室单摄多人 (MOT)";
+          btn.style.background = "rgba(88,28,135,0.28)";
+          if (st.last_error) pushLog(`教室单摄中断：${st.last_error}`, "line-alert");
+          return;
+        }
+        const tracks = st.tracks || [];
+        document.getElementById("wall-stage").textContent =
+          `单摄 MOT 实时追踪：${tracks.length} 人 · ${st.fps} FPS · 同步率 ${Math.round((st.summary?.group_synchrony_ratio || 0) * 100)}%`;
+        for (let i = 0; i < WALL_SEATS; i++) {
+          if (i < tracks.length) {
+            const tr = tracks[i];
+            const modeTag = tr.mode === "micro_plus_pose" ? `近景 ${Math.round(tr.bbox_w_px)}px` : `远景 ${Math.round(tr.bbox_w_px)}px`;
+            const mappedState = tr.state === "zoning_out" ? "zoning" : tr.state;
+            setNodeState(i, mappedState, tr.confusion_score, `${modeTag}·T${tr.track_id}`);
+          } else {
+            setNodeState(i, "idle");
+          }
+        }
+      } catch (_) {}
+    }
+
     document.getElementById("btn-live-demo").addEventListener("click", toggleLiveDemo);
     document.getElementById("btn-self-cam").addEventListener("click", toggleSelfCamera);
+    document.getElementById("btn-classroom-cam").addEventListener("click", toggleClassroomCam);
 
     document.getElementById("btn-seed-daisee").addEventListener("click", async () => {
       stopLiveDemo();
@@ -1060,6 +1114,7 @@
 
     initMeshWall();
     setInterval(pollSelfCvIntoNode0, 800);
+    setInterval(pollClassroomCam, 750);
     (async () => {
       const curr = await loadHeatmap();
       if (!curr.student_count) {
