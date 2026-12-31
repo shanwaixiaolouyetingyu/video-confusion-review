@@ -57,7 +57,7 @@ def test_group_resonance_excludes_disengaged_and_detects_hotspot(client):
 def test_group_seed_and_teacher_page_work(client):
     page = client.get("/teacher")
     assert page.status_code == 200
-    assert "智慧课堂多模态认知态势指挥中心" in page.text
+    assert "课堂群体难点分析与教学诊断" in page.text
 
     seeded = client.post(
         "/api/group/seed",
