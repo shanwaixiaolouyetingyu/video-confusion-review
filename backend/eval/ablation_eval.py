@@ -13,9 +13,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.fusion.confusion_ranker import ConfusionRanker, build_5s_sliding_windows, filter_valid_signals
+from backend.fusion.confusion_ranker import ConfusionRanker, filter_valid_signals
 from backend.schemas import BehaviorEvent, CVMetricPoint, KnowledgeSegment, SubtitleCue
-from backend.segmenter.video_segmenter import VideoSegmenter, load_mock_course
+from backend.segmenter.video_segmenter import load_mock_course
 
 DEFAULT_DATASET_PATH = Path(__file__).resolve().parent / "sample_eval_dataset.json"
 
@@ -27,60 +27,47 @@ def refine_cut_point_in_segment(
     valid_cv: Sequence[CVMetricPoint],
     subtitles: Sequence[SubtitleCue],
 ) -> float:
+    """复用生产代码 ConfusionRanker.refine_cut_point，保证评估与线上跳转逻辑一致。"""
+    return ConfusionRanker.refine_cut_point(
+        seg=seg,
+        mode=mode,
+        valid_events=valid_events,
+        valid_cv=valid_cv,
+        subtitles=subtitles,
+        window_sec=5.0,
+        backtrack_sec=3.0,
+    )
+
+
+def evaluate_dataset(dataset_path: Path = DEFAULT_DATASET_PATH) -> List[Dict[str, float | str | int | None]]:
     """
-    在命中的候选知识点内部定位具体回看切点，并经 2–4 秒句首回溯校准：
-      - behavior_only: 依据段内首次有效回拖目标点 / 降速点定位，若无行为则回退到章节起点；
-      - cv_only: 依据段内 5s 视觉困惑峰值起点定位，若弱响应则回退到章节起点；
-      - multimodal: 融合 5s 多模态峰值起点与句首回溯校准（VideoSegmenter.calibrate_sentence_start）。
-    """
-    windows = build_5s_sliding_windows(seg.end_sec, valid_events, valid_cv, window_sec=5.0)
-    seg_wins = [w for w in windows if seg.start_sec <= w["start_sec"] < seg.end_sec]
-
-    raw_onset = seg.start_sec
-    if mode == "behavior_only":
-        beh_wins = [w for w in seg_wins if w["s_beh"] >= 0.25]
-        if beh_wins:
-            raw_onset = beh_wins[0]["start_sec"]
-    elif mode == "cv_only":
-        cv_wins = [w for w in seg_wins if w["s_cv"] >= 0.35]
-        if cv_wins:
-            raw_onset = cv_wins[0]["start_sec"]
-    else:
-        mm_wins = [w for w in seg_wins if (w["s_fused"] >= 0.22 or w["s_cv"] >= 0.40 or w["s_beh"] >= 0.30)]
-        if mm_wins:
-            raw_onset = mm_wins[0]["start_sec"]
-
-    if subtitles:
-        return VideoSegmenter.calibrate_sentence_start(raw_onset, subtitles, backtrack_sec=3.0)
-    return max(seg.start_sec, round(raw_onset - 3.0, 2))
-
-
-def evaluate_dataset(dataset_path: Path = DEFAULT_DATASET_PATH) -> List[Dict[str, float | str]]:
-    """
-    执行三组消融对比实验（Spec Stage 4）：
-      1. 仅交互行为 (behavior_only)
-      2. 仅端侧 CV (cv_only)
-      3. CV + 行为多模态融合 (multimodal)
-    计算指标：Hit@1、Hit@2、切点平均绝对误差 MAE (秒)
+    执行三组消融对比实验：
+      1. behavior_only: 行为 + 课程先验
+      2. cv_only: 视觉 + 课程先验
+      3. multimodal: 视觉 + 行为 + 课程先验多模态融合
+    严格从当前会话的实际分段查找推荐片段（不再错误回退到默认课程），
+    并分别报告：Hit@1、Hit@2、覆盖率、全体有推荐样本切点 MAE、首选命中时切点 MAE。
     """
     payload = json.loads(Path(dataset_path).read_text(encoding="utf-8"))
     sessions = payload.get("sessions", [])
+    dataset_kind = str(payload.get("dataset_kind", "builtin_scenarios_with_given_cv"))
     default_segments = load_mock_course()
-    seg_map = {s.id: s for s in default_segments}
     ranker = ConfusionRanker(window_sec=5.0)
 
     configs = [
-        ("behavior_only", "仅交互行为 (Behavior-Only)"),
-        ("cv_only", "仅端侧 CV (CV-Only)"),
-        ("multimodal", "CV + 行为多模态融合 (Multimodal)"),
+        ("behavior_only", "行为 + 课程先验 (Behavior+Prior)"),
+        ("cv_only", "视觉 + 课程先验 (CV+Prior)"),
+        ("multimodal", "多模态融合 (CV+Behavior+Prior)"),
     ]
 
-    summary_rows: List[Dict[str, float | str]] = []
+    summary_rows: List[Dict[str, float | str | int | None]] = []
 
     for mode_key, mode_label in configs:
         hit1_list: List[float] = []
         hit2_list: List[float] = []
-        mae_list: List[float] = []
+        mae_all_list: List[float] = []
+        mae_hit1_list: List[float] = []
+        covered = 0
 
         for sess in sessions:
             sid = sess["session_id"]
@@ -92,6 +79,7 @@ def evaluate_dataset(dataset_path: Path = DEFAULT_DATASET_PATH) -> List[Dict[str
                 if "segments" in sess
                 else default_segments
             )
+            sess_seg_map = {s.id: s for s in segs}
             events = [BehaviorEvent.model_validate(e) for e in sess.get("events", [])]
             cv_pts = [CVMetricPoint.model_validate(p) for p in sess.get("cv_points", [])]
             subs = [SubtitleCue.model_validate(c) for c in sess.get("subtitles", [])]
@@ -102,6 +90,8 @@ def evaluate_dataset(dataset_path: Path = DEFAULT_DATASET_PATH) -> List[Dict[str
                 events=events,
                 cv_points=cv_pts,
                 ablation_mode=mode_key,  # type: ignore[arg-type]
+                subtitles=subs,
+                refine_jump=True,
             )
             recs = resp.recommendations
             if not recs:
@@ -109,53 +99,61 @@ def evaluate_dataset(dataset_path: Path = DEFAULT_DATASET_PATH) -> List[Dict[str
                 hit2_list.append(0.0)
                 continue
 
-            top1_hit = 1.0 if recs[0].segment_id in gt_ids else 0.0
+            covered += 1
+            top1_id = recs[0].segment_id
+            if top1_id not in sess_seg_map:
+                raise KeyError(f"会话 {sid} 推荐片段 {top1_id} 不在当前课程分段中")
+
+            top1_hit = 1.0 if top1_id in gt_ids else 0.0
             top2_hit = 1.0 if any(r.segment_id in gt_ids for r in recs[:2]) else 0.0
             hit1_list.append(top1_hit)
             hit2_list.append(top2_hit)
 
-            # 计算首选推荐片段经定位与句首回溯后的切点误差 |t_pred - t_gt|
-            valid_ev, valid_cv = filter_valid_signals(events, cv_pts)
-            pred_seg = seg_map.get(recs[0].segment_id, segs[0])
-            pred_cut_sec = refine_cut_point_in_segment(
-                pred_seg,
-                mode=mode_key,
-                valid_events=valid_ev,
-                valid_cv=valid_cv,
-                subtitles=subs,
-            )
-            mae_list.append(abs(pred_cut_sec - gt_start_sec))
+            # 直接复用生产代码返回并校准后的跳转切点 start_sec
+            cut_err = abs(float(recs[0].start_sec) - gt_start_sec)
+            mae_all_list.append(cut_err)
+            if top1_hit > 0.0:
+                mae_hit1_list.append(cut_err)
 
+        n_sess = len(sessions)
         summary_rows.append(
             {
                 "mode": mode_key,
                 "label": mode_label,
-                "sessions": len(sessions),
+                "dataset_kind": dataset_kind,
+                "sessions": n_sess,
+                "covered": covered,
+                "coverage_rate": round(covered / n_sess, 4) if n_sess else 0.0,
                 "hit_at_1": round(float(np.mean(hit1_list)) if hit1_list else 0.0, 4),
                 "hit_at_2": round(float(np.mean(hit2_list)) if hit2_list else 0.0, 4),
-                "mae_sec": round(float(np.mean(mae_list)) if mae_list else 0.0, 2),
+                "mae_sec": round(float(np.mean(mae_all_list)) if mae_all_list else 0.0, 2) if mae_all_list else None,
+                "mae_hit1_sec": round(float(np.mean(mae_hit1_list)) if mae_hit1_list else 0.0, 2) if mae_hit1_list else None,
             }
         )
 
     return summary_rows
 
 
-def print_markdown_table(rows: Sequence[Dict[str, float | str]], dataset_path: Path) -> None:
-    print(f"\n=== 消融实验评估报告 (数据集: {dataset_path.name}, 样本会话数: {rows[0]['sessions'] if rows else 0}) ===\n")
-    header = f"| {'实验组别 (Ablation Group)':<34} | {'Hit@1':>8} | {'Hit@2':>8} | {'切点 MAE (s)':>12} |"
-    sep = f"|{'-' * 36}|{'-' * 10}|{'-' * 10}|{'-' * 14}|"
+def print_markdown_table(rows: Sequence[Dict[str, float | str | int | None]], dataset_path: Path) -> None:
+    kind = rows[0].get("dataset_kind", "unknown") if rows else "unknown"
+    n_sess = rows[0].get("sessions", 0) if rows else 0
+    print(f"\n=== 消融实验评估报告 (数据集: {dataset_path.name} | 类型: {kind} | 会话数: {n_sess}) ===\n")
+    header = f"| {'实验组别':<32} | {'覆盖率':>7} | {'Hit@1':>7} | {'Hit@2':>7} | {'全体MAE(s)':>10} | {'命中MAE(s)':>10} |"
+    sep = f"|{'-' * 34}|{'-' * 9}|{'-' * 9}|{'-' * 9}|{'-' * 12}|{'-' * 12}|"
     print(header)
     print(sep)
     for r in rows:
-        h1_pct = f"{float(r['hit_at_1']) * 100:6.1f}%"
-        h2_pct = f"{float(r['hit_at_2']) * 100:6.1f}%"
-        mae_str = f"{float(r['mae_sec']):8.2f} s"
-        print(f"| {str(r['label']):<34} | {h1_pct:>8} | {h2_pct:>8} | {mae_str:>12} |")
+        cov = f"{float(r['coverage_rate'] or 0) * 100:5.1f}%"
+        h1 = f"{float(r['hit_at_1'] or 0) * 100:5.1f}%"
+        h2 = f"{float(r['hit_at_2'] or 0) * 100:5.1f}%"
+        mae_all = f"{float(r['mae_sec']):8.2f}" if r["mae_sec"] is not None else "      N/A"
+        mae_hit = f"{float(r['mae_hit1_sec']):8.2f}" if r["mae_hit1_sec"] is not None else "      N/A"
+        print(f"| {str(r['label']):<32} | {cov:>7} | {h1:>7} | {h2:>7} | {mae_all:>10} | {mae_hit:>10} |")
     print()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="学习困惑定位消融实验评估脚本 (仅行为 vs 仅CV vs 多模态融合)")
+    parser = argparse.ArgumentParser(description="学习困惑定位消融实验评估脚本 (行为+先验 vs 视觉+先验 vs 多模态融合)")
     parser.add_argument(
         "--input",
         type=str,

@@ -173,10 +173,20 @@ def build_dataloaders(args: argparse.Namespace) -> Tuple[DataLoader, DataLoader,
         val_ds = SyntheticConfusionDataset(num_samples=max(40, args.smoke_samples // 3), seq_len=args.seq_len, img_size=args.img_size, seed=99)
         mode_tag = f"Synthetic-4State-SmokeTest ({len(train_ds)} train / {len(val_ds)} val)"
     elif args.cache_dir and (Path(args.cache_dir) / "Train").exists():
-        train_ds = CachedDAiSEEDataset(Path(args.cache_dir), split="Train")
-        val_split = "Validation" if (Path(args.cache_dir) / "Validation").exists() else "Train"
-        val_ds = CachedDAiSEEDataset(Path(args.cache_dir), split=val_split)
-        mode_tag = f"DAiSEE-TensorCache ({args.cache_dir})"
+        cache_path = Path(args.cache_dir)
+        val_dir = cache_path / "Validation"
+        if not val_dir.exists() or not any(val_dir.glob("*.pt")):
+            raise FileNotFoundError(
+                f"正式训练要求存在独立验证集目录 {val_dir}（禁止静默回退到 Train 以免数据泄漏）。"
+            )
+        train_ds = CachedDAiSEEDataset(cache_path, split="Train")
+        val_ds = CachedDAiSEEDataset(cache_path, split="Validation")
+        tr_subjs = {p.stem[:6] for p in train_ds.files}
+        va_subjs = {p.stem[:6] for p in val_ds.files}
+        overlap = tr_subjs & va_subjs
+        if overlap:
+            raise ValueError(f"检测到 Train/Validation 参与者重叠 ({len(overlap)} 人)，拒绝训练以防数据泄漏。")
+        mode_tag = f"DAiSEE-TensorCache ({args.cache_dir} | subj_overlap=0)"
         is_real_disk_data = True
     elif args.daisee_root and Path(args.daisee_root).exists():
         train_ds = RawDAiSEEVideoDataset(Path(args.daisee_root), split="Train", seq_len=args.seq_len, img_size=args.img_size)
@@ -245,11 +255,13 @@ def main() -> None:
     parser.add_argument("--pretrained", action="store_true", help="加载 ImageNet 预训练 ConvNeXt-Tiny 权重")
     parser.add_argument("--no-freeze-stem", action="store_true", help="关闭 ConvNeXt 前两层冻结（默认开启浅层冻结提速）")
     parser.add_argument("--distill-student", action="store_true", default=True, help="训练后自动蒸馏轻量学生网")
-    parser.add_argument("--smoke-test", action="store_true", help="快速验证 GPU 训练管线")
+    parser.add_argument("--smoke-test", action="store_true", help="快速验证 GPU 训练管线（输出写入独立 smoke/ 目录，不覆盖正式权重）")
     parser.add_argument("--smoke-samples", type=int, default=128, help="快速验证训练样本数")
+    parser.add_argument("--out-dir", type=str, default="", help="可选：将本次实验权重与摘要输出至独立目录，保留旧权重")
     args = parser.parse_args()
 
-    CKPT_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir = Path(args.out_dir) if args.out_dir else (CKPT_DIR / "smoke" if args.smoke_test else CKPT_DIR)
+    out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         # 开启 RTX 4080 cuDNN 卷积核自动寻优与 TF32 矩阵乘加速
@@ -290,7 +302,7 @@ def main() -> None:
     best_score = -1.0
     best_metrics: Dict[str, object] = {}
     no_improve_epochs = 0
-    teacher_ckpt = CKPT_DIR / "best_teacher_42m.pt"
+    teacher_ckpt = out_dir / "best_teacher_42m.pt"
 
     for epoch in range(1, args.epochs + 1):
         t0 = time.perf_counter()
@@ -363,9 +375,20 @@ def main() -> None:
                 print(f"[EARLY-STOP] 验证集综合指标连续 {args.patience} 轮未提升，提前完成收敛！")
                 break
 
-    save_training_artifacts(history, best_metrics)
-    (CKPT_DIR / "training_summary.json").write_text(
-        json.dumps({"params_total_m": round(total_all, 2), "best_metrics": best_metrics, "history": history}, ensure_ascii=False, indent=2),
+    if not args.smoke_test and not args.out_dir:
+        save_training_artifacts(history, best_metrics)
+    (out_dir / "training_summary.json").write_text(
+        json.dumps(
+            {
+                "smoke_test": bool(args.smoke_test),
+                "data_desc": data_desc,
+                "params_total_m": round(total_all, 2),
+                "best_metrics": best_metrics,
+                "history": history,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
         encoding="utf-8",
     )
     print(f"[SAVED] 42M 教师网络最佳权重已保存至: {teacher_ckpt}")
@@ -382,6 +405,9 @@ def main() -> None:
         kd_loss_fn = SpatioTemporalDistillationLoss(temp=2.5)
         stu_opt = torch.optim.AdamW(student.parameters(), lr=4e-4, weight_decay=1e-3)
         kd_epochs = min(10, max(3, len(history) // 2))
+        best_stu_auc = -1.0
+        best_stu_state = None
+        best_stu_metrics: Dict[str, object] = {}
 
         for ep in range(1, kd_epochs + 1):
             student.train()
@@ -406,22 +432,27 @@ def main() -> None:
                 kd_sum += float(loss_kd.item())
 
             stu_val = evaluate_model(student, val_loader, device)
+            cur_auc = float(stu_val["confusion_auc"])
             print(
                 f"  [Student KD {ep:02d}/{kd_epochs:02d}] Loss={kd_sum/max(1,len(train_loader)):.4f} | "
-                f"4State-F1={stu_val['four_state_macro_f1']*100:5.1f}% | AUC={stu_val['confusion_auc']*100:5.1f}%"
+                f"4State-F1={stu_val['four_state_macro_f1']*100:5.1f}% | AUC={cur_auc*100:5.1f}%"
             )
+            if cur_auc >= best_stu_auc:
+                best_stu_auc = cur_auc
+                best_stu_metrics = stu_val
+                best_stu_state = {k: v.detach().cpu().clone() for k, v in student.state_dict().items()}
 
-        stu_ckpt = CKPT_DIR / "best_student_distilled.pt"
+        stu_ckpt = out_dir / "best_student_distilled.pt"
         torch.save(
             {
                 "arch": "LightweightConfusionStudentNet",
                 "params_m": stu_m,
-                "model_state": student.state_dict(),
-                "metrics": stu_val,
+                "model_state": best_stu_state if best_stu_state is not None else student.state_dict(),
+                "metrics": best_stu_metrics or stu_val,
             },
             stu_ckpt,
         )
-        print(f"[SAVED] 蒸馏学生网络权重已保存至: {stu_ckpt}")
+        print(f"[SAVED] 蒸馏学生网络最佳权重 (Val AUC={best_stu_auc*100:.2f}%) 已保存至: {stu_ckpt}")
 
 
 if __name__ == "__main__":

@@ -164,20 +164,20 @@
     <div class="evidence-grid">
       <div class="panel">
         <div class="panel-title">
-          <span>多模态消融实验与端侧轻量化硬指标</span>
-          <span class="pill terra" style="font-size:11px;">ablation_eval 实测</span>
+          <span>多模态排序消融（6 个内置场景 · 给定视觉分）与端侧指标</span>
+          <span class="pill terra" style="font-size:11px;">内置场景复现</span>
         </div>
 
         <div class="bar-row">
-          <div class="bar-meta"><span>仅浏览器交互行为 (Behavior-Only · 漏检静默困惑)</span><strong style="color:var(--slate);">66.7%</strong></div>
-          <div class="bar-track"><div class="bar-fill" style="width:66.7%;background:var(--slate);"></div></div>
+          <div class="bar-meta"><span>行为 + 课程先验 (Behavior+Prior · 5/6 · MAE 84.0s)</span><strong style="color:var(--slate);">83.3%</strong></div>
+          <div class="bar-track"><div class="bar-fill" style="width:83.3%;background:var(--slate);"></div></div>
         </div>
         <div class="bar-row">
-          <div class="bar-meta"><span>仅端侧视觉模型 (CV-Only · 偶发微表情波动)</span><strong style="color:var(--sage);">83.3%</strong></div>
+          <div class="bar-meta"><span>视觉 + 课程先验 (CV+Prior · 5/6 · MAE 54.3s)</span><strong style="color:var(--sage);">83.3%</strong></div>
           <div class="bar-track"><div class="bar-fill" style="width:83.3%;background:var(--sage);"></div></div>
         </div>
         <div class="bar-row">
-          <div class="bar-meta"><strong>视觉 + 行为多模态共现融合 (本系统 · MAE 2.83s)</strong><strong style="color:var(--terra);">100.0%</strong></div>
+          <div class="bar-meta"><strong>多模态融合 (6 个内置场景 6/6 · 切点 MAE 2.83s)</strong><strong style="color:var(--terra);">100.0%</strong></div>
           <div class="bar-track"><div class="bar-fill" style="width:100%;background:var(--terra);"></div></div>
         </div>
 

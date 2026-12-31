@@ -70,3 +70,22 @@ $env:VCR_LLM_VISION   = "0"                                          # 设为 "1
    .\.venv\Scripts\python.exe backend\training\preprocess_daisee.py --daisee-root data\DAiSEE --out-dir data\daisee_cache --seq-len 12
    .\.venv\Scripts\python.exe backend\training\train_confusion.py --daisee-root data\DAiSEE --cache-dir data\daisee_cache --epochs 25 --batch-size 16 --pretrained
    ```
+
+---
+
+## 5. 评估口径与实测基准（严格区分公开验证集、内置场景与真实试采）
+
+1. **DAiSEE 公开验证集单模态视觉基准**（`data/daisee_cache`，Train 5,358 段 / 69 人，Validation 1,429 段 / 19 人，参与者零重叠；正例口径 `confusion >= 1` 共 487 段；不含个人基线校准、动作规则或播放行为融合）：
+   - 原 `best_teacher_42m.pt` (43.44M)：`AUC(>=1)=0.5146`、`AP=0.3538`、`AUC(>=2)=0.4666`、`F1@0.48=0.2271`（Recall `16.8%`）
+   - 原 `student_distilled.onnx` (2.54M，与 `.pt` 最大误差 `1.22e-6`)：`AUC(>=1)=0.5715`、`AP=0.3984`、`AUC(>=2)=0.5326`、`F1@0.48=0.2109`（Recall `14.0%`）
+   - P1 可控消融（独立保存于 `backend/checkpoints/experiments/`，不覆盖旧权重）：
+     - `node_ordinal_only` (73K 纯 7 节点时序)：`AUC(>=1)=0.5463`、`AP=0.3837`、**`AUC(>=2)=0.6133`**、`F1@0.48=0.3391`
+     - `student_ordinal_4state` (2.54M)：**`AUC(>=1)=0.5729`**、**`AP=0.4031`**、`AUC(>=2)=0.5397`、`F1@0.48=0.3858`（Prec `40.6%`）
+     - `student_ordinal_4state_supcon` (2.54M)：`AUC(>=1)=0.5684`、`AP=0.3973`、`AUC(>=2)=0.5475`、**`F1@0.48=0.3949`**（Recall `41.3%`）
+   - **在线推理修正**：诊断证实 `quality_head` 未受显式质量监督（验证集输出 `std=0.0226`），在线融合已改为仅由可测光学画质 `vis_conf` 控制深度权重（上限 `0.48`）。
+2. **6 个内置场景排序消融**（`.\.venv\Scripts\python.exe -m backend.eval.ablation_eval`，视觉分已给定，非真实用户试采）：
+   - `行为 + 课程先验`：Hit@1 `5/6 (83.3%)`、Hit@2 `5/6 (83.3%)`、全体 MAE `84.00s`、命中 MAE `8.20s`
+   - `视觉 + 课程先验`：Hit@1 `5/6 (83.3%)`、Hit@2 `6/6 (100.0%)`、全体 MAE `54.33s`、命中 MAE `4.60s`
+   - `多模态融合`：Hit@1 `6/6 (100.0%)`、Hit@2 `6/6 (100.0%)`、全体 MAE `2.83s`、命中 MAE `2.83s`
+3. **真实个人试采评估入口（P2 待采集）**：
+   - 运行 `.\.venv\Scripts\python.exe -m backend.eval.personal_study_eval --input <trial.json>`，详见 [P2_PERSONAL_TRIAL_PROTOCOL.md](docs/P2_PERSONAL_TRIAL_PROTOCOL.md)。

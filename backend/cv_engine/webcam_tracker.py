@@ -113,9 +113,10 @@ def fuse_visual_signals(
         physics_score *= 0.25
 
     if dl_out is not None:
-        dl_prob, dl_qual = dl_out
-        eff_qual = float(np.clip(0.5 * vis_conf + 0.5 * dl_qual, 0.0, 1.0))
-        # 平衡 9 秒级深度模型与敏捷物理底座：高画质下 DL 占 ~45%，既能否决持续误报，也不压死自然皱眉响应
+        dl_prob, _untrained_dl_qual = dl_out
+        # P1 诊断证实原训练未对 quality_head 施加质量监督（验证集输出 std=0.0226 近似常数），
+        # 因此仅采用可测量的光学画面质量 vis_conf（反光/光照/偏头）控制深度学习融合权重（上限 0.48）
+        eff_qual = float(np.clip(vis_conf, 0.0, 1.0))
         dl_weight = float(np.clip(0.55 * eff_qual, 0.10, 0.48))
         inst_score = float(np.clip(dl_weight * dl_prob + (1.0 - dl_weight) * physics_score, 0.0, 1.0))
         fused_conf = round(eff_qual, 4)

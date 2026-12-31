@@ -13,8 +13,10 @@ from backend.schemas import (
     KnowledgeSegment,
     RecommendationItem,
     RecommendResponse,
+    SubtitleCue,
     format_mmss,
 )
+from backend.segmenter.video_segmenter import VideoSegmenter
 
 AblationMode = Literal["auto", "multimodal", "behavior_only", "cv_only"]
 
@@ -339,6 +341,43 @@ class ConfusionRanker:
 
         return "综合注意力波动较高，建议快速巩固"
 
+    @staticmethod
+    def refine_cut_point(
+        seg: KnowledgeSegment,
+        mode: str,
+        valid_events: Sequence[BehaviorEvent],
+        valid_cv: Sequence[CVMetricPoint],
+        subtitles: Sequence[SubtitleCue] = (),
+        window_sec: float = 5.0,
+        backtrack_sec: float = 3.0,
+    ) -> float:
+        """
+        生产与评估共用的知识点内部回看切点定位（含 2–4 秒句首回溯校准）：
+          - behavior_only: 依据段内首次有效行为窗定位，无行为回退段首；
+          - cv_only: 依据段内首次有效视觉困惑窗定位，无信号回退段首；
+          - multimodal / auto: 融合 5s 窗视觉与行为信号起点并回溯至句首。
+        """
+        windows = build_5s_sliding_windows(seg.end_sec, valid_events, valid_cv, window_sec=window_sec)
+        seg_wins = [w for w in windows if seg.start_sec <= w["start_sec"] < seg.end_sec]
+
+        raw_onset = seg.start_sec
+        if mode == "behavior_only":
+            beh_wins = [w for w in seg_wins if w["s_beh"] >= 0.25]
+            if beh_wins:
+                raw_onset = beh_wins[0]["start_sec"]
+        elif mode == "cv_only":
+            cv_wins = [w for w in seg_wins if w["s_cv"] >= 0.35]
+            if cv_wins:
+                raw_onset = cv_wins[0]["start_sec"]
+        else:
+            mm_wins = [w for w in seg_wins if (w["s_fused"] >= 0.22 or w["s_cv"] >= 0.40 or w["s_beh"] >= 0.30)]
+            if mm_wins:
+                raw_onset = mm_wins[0]["start_sec"]
+
+        if subtitles:
+            return VideoSegmenter.calibrate_sentence_start(raw_onset, subtitles, backtrack_sec=backtrack_sec)
+        return max(seg.start_sec, round(raw_onset - backtrack_sec, 2))
+
     def rank(
         self,
         session_id: str,
@@ -347,6 +386,8 @@ class ConfusionRanker:
         cv_points: Sequence[CVMetricPoint],
         ablation_mode: AblationMode = "auto",
         adapter: OnlinePersonalAdapter | None = None,
+        subtitles: Sequence[SubtitleCue] = (),
+        refine_jump: bool = False,
     ) -> RecommendResponse:
         if not segments:
             return RecommendResponse(session_id=session_id, mode="empty", recommendations=[])
@@ -469,13 +510,25 @@ class ConfusionRanker:
         items: List[RecommendationItem] = []
         for diag, linked in selected[:2]:
             seg = diag.segment
+            jump_sec = (
+                self.refine_cut_point(
+                    seg,
+                    mode=resolved_mode,
+                    valid_events=valid_events,
+                    valid_cv=valid_cv,
+                    subtitles=subtitles,
+                    window_sec=self.window_sec,
+                )
+                if refine_jump
+                else seg.start_sec
+            )
             items.append(
                 RecommendationItem(
                     segment_id=seg.id,
                     title=seg.title,
-                    start_sec=seg.start_sec,
+                    start_sec=jump_sec,
                     end_sec=seg.end_sec,
-                    formatted_time=format_mmss(seg.start_sec),
+                    formatted_time=format_mmss(jump_sec),
                     score=diag.score,
                     s_cv=diag.s_cv,
                     s_beh=diag.s_beh,
