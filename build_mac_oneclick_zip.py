@@ -68,6 +68,7 @@ def build() -> Path:
 
         for fname in (
             "tray_app.py",
+            "presentation_hub.html",
             "demo_showcase.html",
             "teacher_dashboard.html",
             "settings.html",

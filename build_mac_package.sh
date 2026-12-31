@@ -52,6 +52,7 @@ rm -rf build/lite-mac dist/VideoConfusionReview-macOS dist/VideoConfusionReview.
   --add-data "backend/models/face_landmarker.task:backend/models" \
   "${ADD_ONNX[@]}" \
   --add-data "backend/segmenter/mock_course.json:backend/segmenter" \
+  --add-data "presentation_hub.html:." \
   --add-data "demo_showcase.html:." \
   --add-data "teacher_dashboard.html:." \
   --add-data "assets:assets" \

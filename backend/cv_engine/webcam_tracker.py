@@ -207,6 +207,13 @@ class PersonalBaselineCalibrator:
 
         return False, 1.0, 0.0
 
+    def force_finalize(self) -> bool:
+        """现场汇报极速锁基线：利用已采集的中性样本立即收敛，免去上台干等 15 秒。"""
+        if len(self._au_samples) >= 3:
+            self._recompute_stats()
+        self._finalized = True
+        return True
+
     def _recompute_stats(self) -> None:
         if len(self._au_samples) >= 5:
             arr_au = np.array(self._au_samples, dtype=np.float32)
@@ -942,6 +949,17 @@ class WebcamTrackerService:
         with self._lock:
             self._running = False
             self._calibrating = False
+        return self.get_status()
+
+    def fast_lock_baseline(self) -> CVStatusResponse:
+        """立即锁定当前中性基线（现场答辩/汇报快速就绪）。"""
+        with self._engine_lock:
+            if self._cached_engine is not None:
+                self._cached_engine._calibrator.force_finalize()
+        with self._lock:
+            if self._running:
+                self._calibrating = False
+                self._calibration_progress = 1.0
         return self.get_status()
 
     def get_status(self) -> CVStatusResponse:

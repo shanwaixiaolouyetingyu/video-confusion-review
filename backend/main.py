@@ -329,6 +329,12 @@ def get_model_info(session_id: Optional[str] = None) -> dict:
     }
 
 
+@app.get("/")
+@app.get("/present")
+def serve_presentation_hub() -> FileResponse:
+    return FileResponse(PROJECT_ROOT / "presentation_hub.html", media_type="text/html")
+
+
 @app.get("/player")
 def serve_test_player() -> FileResponse:
     return FileResponse(PROJECT_ROOT / "test_player.html", media_type="text/html")
@@ -603,6 +609,11 @@ def start_cv(req: CVStartRequest) -> CVStatusResponse:
 @app.post("/api/cv/stop", response_model=CVStatusResponse)
 def stop_cv(_: Optional[CVStopRequest] = None) -> CVStatusResponse:
     return cv_service.stop()
+
+
+@app.post("/api/cv/calibrate_now", response_model=CVStatusResponse)
+def fast_calibrate_cv() -> CVStatusResponse:
+    return cv_service.fast_lock_baseline()
 
 
 @app.get("/api/cv/status", response_model=CVStatusResponse)

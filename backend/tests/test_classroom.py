@@ -161,3 +161,17 @@ def test_classroom_api_status_and_security():
         json={"course_id": "room_test"},
     )
     assert r_evil.status_code == 403
+
+
+def test_presentation_hub_and_fast_calibrate():
+    client = TestClient(app)
+    r_root = client.get("/")
+    assert r_root.status_code == 200
+    assert "STAGE COMMAND HUB" in r_root.text
+
+    r_present = client.get("/present")
+    assert r_present.status_code == 200
+
+    r_cal = client.post("/api/cv/calibrate_now")
+    assert r_cal.status_code == 200
+    assert "calibrating" in r_cal.json()

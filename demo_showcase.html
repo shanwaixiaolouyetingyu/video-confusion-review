@@ -125,6 +125,8 @@
         <div class="brand-sub">操作性定义：困惑 = 注意力在场 (Engagement) ∩ 信息处理受阻 (Cognitive Friction) · 双流深度学习 + 5秒多模态共现融合</div>
       </div>
       <div class="pills">
+        <a class="pill info" href="/" style="text-decoration:none;">◀ 汇报总控台 (/)</a>
+        <a class="pill info" href="/teacher" style="text-decoration:none;">教师群体大屏 (/teacher)</a>
         <span id="pill-health" class="pill">本地服务检测中...</span>
         <span id="pill-model" class="pill info">模型信息加载中...</span>
         <span class="pill ok">纯本地内存推理 · 零原始人脸落盘</span>
@@ -149,11 +151,12 @@
 
         <div class="btn-row">
           <button id="btn-cv-toggle" class="btn success">1. 开启端侧 30FPS 摄像头感知</button>
+          <button id="btn-fast-calib" class="btn" style="border-color:rgba(251,191,36,0.5);color:#fde68a;">⚡ 极速锁基线 (汇报速启)</button>
           <button id="btn-sim-struggle" class="btn">2. 模拟「图像卷积」回拖 + 降速</button>
           <button id="btn-sim-noise" class="btn">3. 注入切屏 + 45s 长暂停噪声</button>
           <button id="btn-recommend" class="btn primary">4. 生成课后 Top-2 复习报告</button>
           <button id="btn-sync-group" class="btn">5. 匿名同步至教师群体大屏</button>
-          <a class="btn" href="/teacher" target="_blank" style="text-decoration:none;">打开教师大屏 (/teacher)</a>
+          <button id="btn-plan-b" class="btn" style="border-color:rgba(168,85,247,0.55);color:#e9d5ff;background:rgba(88,28,135,0.28);">🎬 无摄像头演练 (Plan B)</button>
         </div>
 
         <div class="formula-note">
@@ -182,7 +185,7 @@
 
         <div class="canvas-box">
           <div class="canvas-meta">
-            <span>最近 60 秒实时状态演化曲线（绿 &lt; 0.45 / 黄 0.45–0.70 / 红 ≥ 0.70）</span>
+            <span>最近 60 秒双轨演化曲线（实线：真困惑 S_cv · 灰紫虚线：发呆解耦度）</span>
             <span id="wave-summary">均值 0.00 · 峰值 0.00</span>
           </div>
           <canvas id="wave-canvas" width="540" height="128"></canvas>
@@ -379,6 +382,22 @@
       const peak = Math.max(...vals);
       document.getElementById("wave-summary").textContent = `均值 ${avg.toFixed(2)} · 峰值 ${peak.toFixed(2)}`;
 
+      // 1) 发呆解耦度虚线（清晰展示低唤醒发呆升起时真困惑被压低）
+      waveCtx.save();
+      waveCtx.beginPath();
+      samples.forEach((pt, idx) => {
+        const x = ((pt.ts - (now - 60000)) / 60000) * w;
+        const y = h - 10 - Math.max(0, Math.min(1, pt.z || 0)) * (h - 20);
+        if (idx === 0) waveCtx.moveTo(x, y);
+        else waveCtx.lineTo(x, y);
+      });
+      waveCtx.strokeStyle = "rgba(192, 132, 252, 0.75)";
+      waveCtx.setLineDash([5, 4]);
+      waveCtx.lineWidth = 1.6;
+      waveCtx.stroke();
+      waveCtx.restore();
+
+      // 2) 真困惑度实线
       waveCtx.beginPath();
       samples.forEach((pt, idx) => {
         const x = ((pt.ts - (now - 60000)) / 60000) * w;
@@ -386,8 +405,9 @@
         if (idx === 0) waveCtx.moveTo(x, y);
         else waveCtx.lineTo(x, y);
       });
-      waveCtx.strokeStyle = "#38bdf8";
-      waveCtx.lineWidth = 2.2;
+      const lastV = vals[vals.length - 1] || 0;
+      waveCtx.strokeStyle = lastV >= 0.70 ? "#f87171" : (lastV >= 0.45 ? "#fbbf24" : "#38bdf8");
+      waveCtx.lineWidth = 2.4;
       waveCtx.stroke();
     }
 
@@ -472,7 +492,7 @@
       big.style.color = scv >= 0.70 ? "#f87171" : (scv >= 0.45 ? "#fbbf24" : "#34d399");
 
       if (!pt.is_away) {
-        samples.push({ ts: Date.now(), v: scv });
+        samples.push({ ts: Date.now(), v: scv, z: Number(pt.zoning_out_score || 0) });
       }
       drawWave();
 
@@ -599,6 +619,60 @@
         log("已关闭端侧摄像头感知，内存帧已清空");
       }
       pollCV();
+    });
+
+    document.getElementById("btn-fast-calib").addEventListener("click", async () => {
+      const r = await api("POST", "/api/cv/calibrate_now");
+      if (r.ok) {
+        log("⚡ 已触发汇报极速锁基线：个人中性基线立即锁定，可开始实时皱眉 / 发呆对比演示！");
+        pollCV();
+      }
+    });
+
+    document.getElementById("btn-plan-b").addEventListener("click", async () => {
+      log("🎬 启动无摄像头演练剧本 (Plan B)：注入专注 → 图像卷积真困惑 → 闭眼发呆解耦 → 回拖共现全流程...");
+      const baseNow = Date.now();
+      const synthPoints = [];
+      // 1) 专注平稳 (60–110s) -> 2) 图像卷积真困惑峰值 (150–195s) -> 3) 边缘检测闭眼发呆解耦 (260–290s)
+      const script = [
+        [80, 0.14, 0.08, false], [100, 0.16, 0.09, false],
+        [152, 0.54, 0.06, false], [160, 0.76, 0.05, false], [168, 0.84, 0.05, false], [178, 0.79, 0.06, false], [188, 0.62, 0.08, false],
+        [262, 0.19, 0.78, true], [272, 0.16, 0.85, true], [282, 0.18, 0.74, true],
+        [420, 0.58, 0.10, false], [435, 0.66, 0.09, false]
+      ];
+      script.forEach(([vt, scv, zScore, isZ], idx) => {
+        samples.push({ ts: baseNow - (script.length - idx) * 2800, v: scv, z: zScore });
+        synthPoints.push({
+          video_time: vt,
+          flow_micro_score: isZ ? 0.08 : scv * 0.85,
+          au_confusion_score: isZ ? 0.10 : scv * 0.92,
+          yaw: 3.0, pitch: isZ ? 18.0 : 2.0, roll: 1.0,
+          is_away: false,
+          s_cv_calibrated: scv,
+          mouth_press_score: isZ ? 0.05 : scv * 0.6,
+          vis_confidence: 0.92,
+          zoning_out_score: zScore,
+          is_zoning_out: isZ
+        });
+      });
+      drawWave();
+      document.getElementById("big-scv").textContent = "0.84";
+      document.getElementById("big-scv").style.color = "#f87171";
+      document.getElementById("phase-badge").textContent = "Plan B 演练：真困惑峰值 vs 发呆已解耦";
+      document.getElementById("phase-badge").style.color = "#fbbf24";
+      await api("POST", `/api/cv/points?session_id=${encodeURIComponent(sessionId)}`, synthPoints);
+      await api("POST", "/api/events", {
+        session_id: sessionId,
+        current_video_time: 185,
+        is_playing: true,
+        is_foreground: true,
+        events: [
+          { session_id: sessionId, video_url: "http://127.0.0.1:8765/demo", event_type: "rewind", video_time: 182, delta_sec: -20, playback_rate: 1.0, duration_sec: 0, timestamp: Date.now() / 1000 },
+          { session_id: sessionId, video_url: "http://127.0.0.1:8765/demo", event_type: "speed_drop", video_time: 168, delta_sec: -0.25, playback_rate: 0.75, duration_sec: 0, timestamp: Date.now() / 1000 + 1 }
+        ]
+      });
+      await renderRecommendations();
+      log("✅ Plan B 演练完成：已自动渲染双轨波形、5s 时间轴与 Top-2 精准回看卡片！");
     });
 
     document.getElementById("btn-sim-struggle").addEventListener("click", async () => {

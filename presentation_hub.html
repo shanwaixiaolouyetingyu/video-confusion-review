@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Video Confusion Review · 汇报演播总控台</title>
+  <style>
+    :root {
+      --bg: #faf9f5;
+      --card: #fffefb;
+      --warm: #f2efe7;
+      --border: #e2dcd0;
+      --ink: #1e1d1b;
+      --body: #3d3a35;
+      --muted: #787267;
+      --terra: #d97757;
+      --terra-soft: #faece5;
+      --sage: #4e7d66;
+      --sage-soft: #eaf2ee;
+      --slate: #526b8a;
+      --slate-soft: #ecf0f5;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      padding: 24px 28px 40px;
+      line-height: 1.55;
+    }
+    .shell { max-width: 1320px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+    .hero {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px 28px;
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 18px;
+    }
+    .kicker {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 12px; font-weight: 700; color: var(--terra); letter-spacing: 0.6px; margin-bottom: 6px;
+    }
+    .kicker::before { content: ""; width: 28px; height: 4px; border-radius: 2px; background: var(--terra); }
+    .hero h1 { font-size: 28px; font-weight: 800; letter-spacing: -0.3px; }
+    .hero p { font-size: 14px; color: var(--muted); margin-top: 6px; max-width: 720px; }
+    .status-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pill {
+      font-size: 12px; font-weight: 700; padding: 6px 12px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--warm); color: var(--body);
+    }
+    .pill.ok { background: var(--sage-soft); border-color: rgba(78,125,102,0.35); color: var(--sage); }
+    .pill.terra { background: var(--terra-soft); border-color: rgba(217,119,87,0.35); color: var(--terra); }
+    .pill.slate { background: var(--slate-soft); border-color: rgba(82,107,138,0.35); color: var(--slate); }
+
+    /* 三幕汇报主卡片 */
+    .acts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    @media (max-width: 960px) { .acts { grid-template-columns: 1fr; } }
+    .act-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+      padding: 20px 22px; display: flex; flex-direction: column; gap: 12px;
+      text-decoration: none; color: inherit; transition: transform 0.16s, border-color 0.16s, box-shadow 0.16s;
+    }
+    .act-card:hover {
+      transform: translateY(-2px); border-color: var(--terra);
+      box-shadow: 0 10px 26px rgba(30, 29, 27, 0.06);
+    }
+    .act-head { display: flex; justify-content: space-between; align-items: center; }
+    .act-num { font-size: 11.5px; font-weight: 800; padding: 4px 10px; border-radius: 999px; }
+    .act-card h2 { font-size: 19px; font-weight: 800; }
+    .act-card p { font-size: 13px; color: var(--body); flex: 1; }
+    .act-cta {
+      display: inline-flex; align-items: center; justify-content: space-between;
+      font-size: 13px; font-weight: 700; color: var(--terra);
+      padding-top: 10px; border-top: 1px solid var(--border);
+    }
+
+    /* 下半部：实时数据证据 + 隐私现场验证 */
+    .evidence-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }
+    @media (max-width: 960px) { .evidence-grid { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+      padding: 20px 22px; display: flex; flex-direction: column; gap: 14px;
+    }
+    .panel-title { font-size: 16px; font-weight: 800; display: flex; justify-content: space-between; align-items: center; }
+    .bar-row { display: flex; flex-direction: column; gap: 5px; }
+    .bar-meta { display: flex; justify-content: space-between; font-size: 13px; }
+    .bar-track { height: 12px; background: var(--warm); border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.6s ease; }
+
+    .kpi-mini { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    @media (max-width: 720px) { .kpi-mini { grid-template-columns: repeat(2, 1fr); } }
+    .km {
+      background: var(--warm); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+    }
+    .km .v { font-size: 22px; font-weight: 800; line-height: 1.15; }
+    .km .k { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+
+    .btn {
+      border: 1px solid var(--border); background: var(--warm); color: var(--ink);
+      padding: 8px 14px; border-radius: 10px; font-size: 12.5px; font-weight: 700; cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .btn:hover { border-color: var(--terra); background: var(--terra-soft); color: var(--terra); }
+    .btn.primary { background: var(--terra); border-color: var(--terra); color: #fff; }
+    .btn.primary:hover { background: #c56242; color: #fff; }
+    .code-box {
+      background: #1f1e1c; color: #f5f2eb; border-radius: 12px; padding: 12px 14px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px;
+      line-height: 1.5; white-space: pre-wrap; max-height: 195px; overflow-y: auto;
+    }
+    .mascot-row { display: flex; align-items: center; gap: 14px; background: var(--warm); border-radius: 12px; padding: 10px 14px; }
+    .mascot-row img { height: 54px; object-fit: contain; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="hero">
+      <div>
+        <div class="kicker">STAGE COMMAND HUB · 下周一汇报演播总控台</div>
+        <h1>端侧视频学习困惑感知与精准回看系统</h1>
+        <p>面向个人复习与课堂教学诊断的双端闭环：先以实景波形证明「真困惑 vs 发呆解耦」，再一键切入教师群体大屏与单摄多人 MOT，最后现场验真零人脸隐私防线。</p>
+      </div>
+      <div class="status-strip">
+        <span id="st-health" class="pill">检测本地服务...</span>
+        <span id="st-onnx" class="pill terra">检测 ONNX 模型...</span>
+        <span class="pill ok">105 项自动化测试全绿</span>
+      </div>
+    </div>
+
+    <!-- 三幕汇报动线 -->
+    <div class="acts">
+      <a class="act-card" href="/demo">
+        <div class="act-head">
+          <span class="act-num" style="background:var(--terra-soft);color:var(--terra);">ACT 01 · 建议 90 秒</span>
+          <span style="font-size:12px;color:var(--muted);">/demo</span>
+        </div>
+        <h2>个人端实景感知与复习闭环</h2>
+        <p>支持「⚡ 极速锁基线」，5 秒现场对比「专注 → 皱眉真困惑 → 闭眼发呆解耦」双轨波形，生成 Top-2 精准回看卡片并一键存入 1/3/7 天 SQLite 账本；内置「Plan B 无摄像头演练」。</p>
+        <div class="act-cta"><span>进入个人实景演示台</span><span>→</span></div>
+      </a>
+
+      <a class="act-card" href="/teacher">
+        <div class="act-head">
+          <span class="act-num" style="background:var(--sage-soft);color:var(--sage);">ACT 02 · 建议 90 秒</span>
+          <span style="font-size:12px;color:var(--muted);">/teacher</span>
+        </div>
+        <h2>教师群体大屏与单摄多人 MOT</h2>
+        <p>全屏展示 24 席位 3D 奶蛙状态墙与 5s 群体共振热力图（点击柱条联动回放），支持「教室单摄多人 (MOT)」72px 远近自适应追踪，最后一键导出 Markdown / PDF 教研复盘报告。</p>
+        <div class="act-cta" style="color:var(--sage);"><span>进入教师群体指挥中心</span><span>→</span></div>
+      </a>
+
+      <a class="act-card" href="/settings">
+        <div class="act-head">
+          <span class="act-num" style="background:var(--slate-soft);color:var(--slate);">ACT 03 · 补充展示</span>
+          <span style="font-size:12px;color:var(--muted);">/settings</span>
+        </div>
+        <h2>安全可控 AI 讲解与模型设置</h2>
+        <p>可视化管理本地大模型接口（默认关闭不偷跑、仅本机扩展 + 短期令牌可调、Pillow 清除截图 EXIF）；无字幕网课支持按需 60s 本地 faster-whisper 语音转写。</p>
+        <div class="act-cta" style="color:var(--slate);"><span>打开可视化配置页</span><span>→</span></div>
+      </a>
+    </div>
+
+    <!-- 实时实验证据 + 隐私现场攻防演示 -->
+    <div class="evidence-grid">
+      <div class="panel">
+        <div class="panel-title">
+          <span>多模态消融实验与端侧轻量化硬指标</span>
+          <span class="pill terra" style="font-size:11px;">ablation_eval 实测</span>
+        </div>
+
+        <div class="bar-row">
+          <div class="bar-meta"><span>仅浏览器交互行为 (Behavior-Only · 漏检静默困惑)</span><strong style="color:var(--slate);">66.7%</strong></div>
+          <div class="bar-track"><div class="bar-fill" style="width:66.7%;background:var(--slate);"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-meta"><span>仅端侧视觉模型 (CV-Only · 偶发微表情波动)</span><strong style="color:var(--sage);">83.3%</strong></div>
+          <div class="bar-track"><div class="bar-fill" style="width:83.3%;background:var(--sage);"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-meta"><strong>视觉 + 行为多模态共现融合 (本系统 · MAE 2.83s)</strong><strong style="color:var(--terra);">100.0%</strong></div>
+          <div class="bar-track"><div class="bar-fill" style="width:100%;background:var(--terra);"></div></div>
+        </div>
+
+        <div class="kpi-mini">
+          <div class="km"><div class="v" style="color:var(--terra);">9.51 MB</div><div class="k">43.4M→2.54M 蒸馏 ONNX</div></div>
+          <div class="km"><div class="v" style="color:var(--sage);">-64.7%</div><div class="k">光流 4 帧降频提速</div></div>
+          <div class="km"><div class="v" style="color:var(--slate);">0.35×</div><div class="k">发呆解耦自动衰减</div></div>
+          <div class="km"><div class="v" style="color:var(--terra);">72 px</div><div class="k">单摄远近自适应阈值</div></div>
+        </div>
+
+        <div class="mascot-row">
+          <img src="/assets/naiwa_front.png" alt="专注" />
+          <img src="/assets/naiwa_confused.png" alt="真困惑" />
+          <img src="/assets/naiwa_side.png" alt="发呆解耦" />
+          <div style="font-size:12.5px;color:var(--body);">
+            <strong>操作性定义：</strong><code>真困惑 = 注意力在场 ∩ 认知阻力</code><br />
+            <span style="color:var(--muted);">三态解耦直观映射，避免把“低头走神”误报为“听不懂”。</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">
+          <span>现场隐私攻防验真（给老师看真实接口行为）</span>
+          <span class="pill ok" style="font-size:11px;">Privacy-by-Design</span>
+        </div>
+        <p style="font-size:12.8px;color:var(--body);">
+          不用口头保证“不传人脸”——现场点一下按钮，直接让老师看到后端如何<strong>接收 5 秒纯布尔匿名桶</strong>，以及如何<strong>硬拦截任何携带人脸图像字段的非法请求（HTTP 422）</strong>：
+        </p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btn-test-anon" class="btn primary">① 模拟合法匿名桶上报 (200 OK)</button>
+          <button id="btn-test-leak" class="btn">② 模拟夹带人脸字段攻击 (拦截 422)</button>
+        </div>
+        <div id="privacy-console" class="code-box">// 点击上方按钮，实时演示后端 Schema 级零人脸防线...</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    async function loadStatus() {
+      try {
+        const r = await fetch("/api/health");
+        const d = await r.json();
+        const elH = document.getElementById("st-health");
+        elH.textContent = d.status === "ok" ? "本地后端 127.0.0.1:8765 在线" : "服务异常";
+        elH.className = "pill ok";
+        document.getElementById("st-onnx").textContent = d.student_onnx_ready
+          ? "2.54M ONNX 轻量化学生网就绪"
+          : "多线索物理视觉引擎就绪";
+      } catch (_) {
+        document.getElementById("st-health").textContent = "本地服务未连接";
+      }
+    }
+
+    const consoleEl = document.getElementById("privacy-console");
+    document.getElementById("btn-test-anon").addEventListener("click", async () => {
+      const payload = {
+        course_id: "cv101_lecture",
+        source: "live_client",
+        buckets: [{ start_sec: 165, end_sec: 170, engaged: true, confused: true, zoning_out: false, cv_hit: true, beh_hit: true }]
+      };
+      const r = await fetch("/api/group/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const res = await r.json();
+      consoleEl.textContent =
+        `[POST /api/group/submit] HTTP ${r.status} ✅\n` +
+        `发送载荷（仅匿名布尔值，零人脸/零身份）：\n${JSON.stringify(payload, null, 2)}\n\n` +
+        `后端响应：\n${JSON.stringify(res, null, 2)}`;
+    });
+
+    document.getElementById("btn-test-leak").addEventListener("click", async () => {
+      const attack = {
+        course_id: "cv101_lecture",
+        source: "live_client",
+        buckets: [{ start_sec: 165, end_sec: 170, engaged: true, confused: true, face_frame: "data:image/jpeg;base64,/9j/4AAQ..." }]
+      };
+      const r = await fetch("/api/group/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(attack)
+      });
+      const res = await r.json();
+      consoleEl.textContent =
+        `[隐私拦截测试] 尝试夹带 face_frame 字段 -> HTTP ${r.status} 🛡️ 已硬拦截！\n` +
+        `原因：Pydantic extra="forbid" 协议级拒收任何图像或个人身份字段。\n\n` +
+        `服务器拦截详情：\n${JSON.stringify(res.detail?.[0] || res, null, 2)}`;
+    });
+
+    loadStatus();
+  </script>
+</body>
+</html>

@@ -36,8 +36,7 @@ echo "[3/3] 启动端侧学习困惑感知服务..."
 (
   for _ in $(seq 1 40); do
     if curl -fsS "http://127.0.0.1:8765/api/health" >/dev/null 2>&1; then
-      open "http://127.0.0.1:8765/teacher"
-      open "http://127.0.0.1:8765/demo"
+      open "http://127.0.0.1:8765/"
       exit 0
     fi
     sleep 0.5
